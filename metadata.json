@@ -1,0 +1,6 @@
+{
+  "name": "ImaraTrack CivicPulse v3.0",
+  "description": "Kenyan civic intelligence workbench integrating Bayesian Deep-MRP forecasting, causal vote-lift econometrics, legal mandate knowledge graphs, multimodal speech sarcasm detection, GNN troll-farm neutralization, and Gemini vision verification.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
