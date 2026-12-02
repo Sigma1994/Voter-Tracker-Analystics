@@ -36,9 +36,13 @@ export const CausalAllocatorModule: React.FC<CausalAllocatorModuleProps> = ({
   // Merge trained 24k-record causal estimates with sector budget curves
   const sectorStats = useMemo(() => {
     return constituency.causalSectors.map((sec) => {
-      const trainedMatch = trainedSummary.sectorStats.find((t) =>
-        t.sectorName.toLowerCase().includes(sec.sector.split(' ')[0].toLowerCase())
-      );
+      const trainedMatch =
+        trainedSummary.sectorStats.find(
+          (t) => t.sectorName.toLowerCase() === sec.sector.toLowerCase()
+        ) ??
+        trainedSummary.sectorStats.find((t) =>
+          t.sectorName.toLowerCase().includes(sec.sector.split(' ')[0].toLowerCase())
+        );
       const baseCate = trainedMatch ? Math.max(1.2, trainedMatch.cateLiftPts) : sec.cateVoteLiftPts;
       const alloc = allocations[sec.id] ?? sec.defaultAllocationM;
       const ratio = Math.max(0.1, alloc / sec.defaultAllocationM);

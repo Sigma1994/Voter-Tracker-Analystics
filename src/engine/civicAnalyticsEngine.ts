@@ -7,14 +7,142 @@ import {
   trainLightGBMAndTextSuite,
 } from './mlModels';
 
-export type CivicChannel =
-  | 'WhatsApp Group'
-  | 'Vernacular Radio'
-  | 'Field SMS Poll'
-  | 'County Ledger'
-  | 'Satellite / Site';
+export type CivicChannel = string;
 
-export type CivicLanguage = 'Swahili' | 'Sheng' | 'English' | 'Dholuo' | 'Kikuyu' | 'Maa';
+export type CivicLanguage = string;
+
+export const DEFAULT_CHANNELS = [
+  'WhatsApp Group',
+  'Vernacular Radio',
+  'Field SMS Poll',
+  'County Ledger',
+  'Satellite / Site',
+] as const;
+
+export const DEFAULT_LANGUAGES = ['Swahili', 'Sheng', 'English', 'Dholuo', 'Kikuyu', 'Maa'] as const;
+
+export const DEFAULT_DEMOGRAPHICS = [
+  'Market Traders',
+  'Parents & Clinic Visitors',
+  'Bodaboda & Youth',
+  'Peri-Urban Households',
+] as const;
+
+export const DEFAULT_SECTORS = [
+  'Dispensary Drug Stocking & Maternal Wing',
+  'Last-Mile Tarmac & Storm Culverts',
+  'Solarized Boreholes & Kiosk Piping',
+  'Secondary & TVET Digital Bursaries',
+  'Solar Market Sheds & Floodlights',
+] as const;
+
+export interface CsvColumnSpec {
+  column: string;
+  aliases: string;
+  required: boolean;
+  preCoded: string;
+  example: string;
+  notes: string;
+}
+
+export const NEW_CONSTITUENCY_CSV_COLUMNS: CsvColumnSpec[] = [
+  {
+    column: 'ward',
+    aliases: 'ward_name, ward_id',
+    required: true,
+    preCoded: 'No — Any ward names allowed',
+    example: 'Simat',
+    notes: 'Auto-creates all unique wards found in your CSV across every dashboard.',
+  },
+  {
+    column: 'text',
+    aliases: 'message, excerpt, comment',
+    required: true,
+    preCoded: 'No — Free text (any language)',
+    example: 'Borehole pump at Kapseret market has worked for 3 weeks.',
+    notes: 'Phone numbers (07xx / +254) are automatically scrubbed before training.',
+  },
+  {
+    column: 'sector',
+    aliases: 'project, service, topic',
+    required: false,
+    preCoded: 'No — Any custom project/service',
+    example: 'Milk Cooling Plants',
+    notes: 'Auto-discovered into the Service ROI leaderboard and DML causal lift model.',
+  },
+  {
+    column: 'treatment_exposed',
+    aliases: 'delivered, served, treated',
+    required: false,
+    preCoded: 'Boolean (true/false, 1/0)',
+    example: '1',
+    notes: 'Whether that ward/voter actually received the service (inferred if omitted).',
+  },
+  {
+    column: 'polarity',
+    aliases: 'sentiment, score',
+    required: false,
+    preCoded: 'Number (-1.0 to +1.0)',
+    example: '0.65',
+    notes: 'If blank, inferred automatically by the text sentiment model.',
+  },
+  {
+    column: 'demographic',
+    aliases: 'segment, group',
+    required: false,
+    preCoded: 'No — Any voter group name',
+    example: 'Dairy Farmers',
+    notes: 'Used to separate approval by voter segment so averages never hide angry groups.',
+  },
+  {
+    column: 'channel',
+    aliases: 'source, medium',
+    required: false,
+    preCoded: 'No — Any source label',
+    example: 'Field SMS Poll',
+    notes: 'E.g. WhatsApp Group, Vernacular Radio, Field SMS Poll, Baraza Survey.',
+  },
+  {
+    column: 'language',
+    aliases: 'lang',
+    required: false,
+    preCoded: 'No — Any language label',
+    example: 'Kalenjin / Swahili',
+    notes: 'Defaults to Swahili or auto-detected keywords if omitted.',
+  },
+  {
+    column: 'true_mandate',
+    aliases: 'legal_owner, owner',
+    required: false,
+    preCoded: 'NG-CDF | County Executive | National / KeRRA',
+    example: 'County Executive',
+    notes: 'Inferred from sector law if omitted (bursaries/schools -> NG-CDF).',
+  },
+  {
+    column: 'mandate_claimed',
+    aliases: 'claimed_owner',
+    required: false,
+    preCoded: 'NG-CDF | County Executive | National / KeRRA',
+    example: 'NG-CDF',
+    notes: 'Defaults to true_mandate if omitted.',
+  },
+  {
+    column: 'is_bot',
+    aliases: 'bot, duplicate',
+    required: false,
+    preCoded: 'Boolean (true/false, 1/0)',
+    example: 'false',
+    notes: 'Duplicate scripts can also be caught automatically by the MinHash LSH filter.',
+  },
+  {
+    column: 'day_offset',
+    aliases: 'day, days_ago',
+    required: false,
+    preCoded: 'Integer (-60 to 0)',
+    example: '-12',
+    notes: 'Days relative to today for the 60-day trend & LightGBM 90-day forecast.',
+  },
+];
 
 export interface CleaningConfig {
   redactPii: boolean;
@@ -56,15 +184,10 @@ export interface CivicRecord {
   rawWardTag: string;
   wardName: string;
   dayOffset: number;
-  channel: CivicChannel;
-  language: CivicLanguage;
-  demographic: 'Market Traders' | 'Parents & Clinic Visitors' | 'Bodaboda & Youth' | 'Peri-Urban Households';
-  sector:
-    | 'Dispensary Drug Stocking & Maternal Wing'
-    | 'Last-Mile Tarmac & Storm Culverts'
-    | 'Solarized Boreholes & Kiosk Piping'
-    | 'Secondary & TVET Digital Bursaries'
-    | 'Solar Market Sheds & Floodlights';
+  channel: string;
+  language: string;
+  demographic: string;
+  sector: string;
   mandateClaimed: 'NG-CDF' | 'County Executive' | 'National / KeRRA';
   trueMandate: 'NG-CDF' | 'County Executive' | 'National / KeRRA';
   rawPolarity: number;
@@ -178,7 +301,7 @@ function createRng(seed: number) {
   };
 }
 
-const SAMPLE_EXCERPTS: Record<CivicRecord['sector'], { pos: string; neg: string; sarc: string }> = {
+const SAMPLE_EXCERPTS: Record<string, { pos: string; neg: string; sarc: string }> = {
   'Dispensary Drug Stocking & Maternal Wing': {
     pos: 'Ward clinic maternal wing now stocked with essential antibiotics and saline.',
     neg: 'Amoxicillin out of stock at the ward clinic for two weeks; parents buying outside.',
@@ -206,6 +329,29 @@ const SAMPLE_EXCERPTS: Record<CivicRecord['sector'], { pos: string; neg: string;
   },
 };
 
+function getExcerptsForSector(sector: string, wardName: string): { pos: string; neg: string; sarc: string } {
+  if (SAMPLE_EXCERPTS[sector]) {
+    return SAMPLE_EXCERPTS[sector];
+  }
+  const shortSec = sector.split('&')[0].trim();
+  return {
+    pos: `${wardName} residents confirm ${shortSec} delivery is running smoothly this month.`,
+    neg: `${wardName} households report ${shortSec} delays and stalled service this week.`,
+    sarc: `"Great" progress on ${shortSec} in ${wardName} — voters are still waiting on promises!`,
+  };
+}
+
+function inferMandateOwner(sector: string): 'NG-CDF' | 'County Executive' | 'National / KeRRA' {
+  const low = sector.toLowerCase();
+  if (/(bursar|school|tvet|classroom|cdf|security|chief|polytechnic|education)/.test(low)) {
+    return 'NG-CDF';
+  }
+  if (/(highway|trunk|bypass|kenha|kerra|national)/.test(low)) {
+    return 'National / KeRRA';
+  }
+  return 'County Executive';
+}
+
 export function generateCivicDataset(
   constituency: ConstituencyProfile,
   recordCount: number = 24000,
@@ -215,31 +361,20 @@ export function generateCivicDataset(
     constituency.id.split('').reduce((acc, ch) => acc + ch.charCodeAt(0) * 31, 0) + seedOffset * 997;
   const rand = createRng(seedBase);
 
-  const channels: CivicChannel[] = [
-    'WhatsApp Group',
-    'Vernacular Radio',
-    'Field SMS Poll',
-    'County Ledger',
-    'Satellite / Site',
-  ];
-  const languages: CivicLanguage[] = ['Swahili', 'Sheng', 'English', 'Dholuo', 'Kikuyu', 'Maa'];
-  const demographics: CivicRecord['demographic'][] = [
-    'Market Traders',
-    'Parents & Clinic Visitors',
-    'Bodaboda & Youth',
-    'Peri-Urban Households',
-  ];
-  // Weighted priority distribution matching real voter urgency (Healthcare & Water highest priority)
-  const sectorsWeighted: CivicRecord['sector'][] = [
-    'Dispensary Drug Stocking & Maternal Wing',
-    'Dispensary Drug Stocking & Maternal Wing',
-    'Solarized Boreholes & Kiosk Piping',
-    'Solarized Boreholes & Kiosk Piping',
-    'Last-Mile Tarmac & Storm Culverts',
-    'Last-Mile Tarmac & Storm Culverts',
-    'Secondary & TVET Digital Bursaries',
-    'Solar Market Sheds & Floodlights',
-  ];
+  const channels = [...DEFAULT_CHANNELS];
+  const languages = [...DEFAULT_LANGUAGES];
+  const demographics = [...DEFAULT_DEMOGRAPHICS];
+
+  // Use constituency's configured sectors weighted by causal priority (or defaults)
+  const sectorList =
+    constituency.causalSectors.length > 0
+      ? constituency.causalSectors.map((s) => s.sector)
+      : [...DEFAULT_SECTORS];
+  const sectorsWeighted: string[] = [];
+  sectorList.forEach((sec, idx) => {
+    const repeats = idx < 2 ? 2 : 1;
+    for (let r = 0; r < repeats; r++) sectorsWeighted.push(sec);
+  });
 
   const wards = constituency.wards;
   const records: CivicRecord[] = new Array(recordCount);
@@ -252,8 +387,8 @@ export function generateCivicDataset(
     const sector = sectorsWeighted[Math.floor(rand() * sectorsWeighted.length)];
     const dayOffset = -Math.floor(rand() * 61);
 
-    const trueMandate: CivicRecord['trueMandate'] =
-      sector === 'Secondary & TVET Digital Bursaries' ? 'NG-CDF' : 'County Executive';
+    const matchedCausalSec = constituency.causalSectors.find((s) => s.sector === sector);
+    const trueMandate = matchedCausalSec?.mandateOwner ?? inferMandateOwner(sector);
 
     let mandateClaimed: CivicRecord['mandateClaimed'] = trueMandate;
     if (rand() < 0.14) {
@@ -273,13 +408,18 @@ export function generateCivicDataset(
     const treatmentExposed = rand() < (ward.mrpApproval / 100) * 0.85;
 
     let baseLatent = (ward.mrpApproval - 50) / 38;
+    const secLow = sector.toLowerCase();
     if (treatmentExposed) {
-      baseLatent += sector.includes('Dispensary') ? 0.36 : sector.includes('Boreholes') ? 0.31 : 0.22;
+      baseLatent += /(dispensar|clinic|health)/.test(secLow)
+        ? 0.36
+        : /(borehole|water|piping)/.test(secLow)
+        ? 0.31
+        : 0.24;
     } else {
       baseLatent -= 0.19;
     }
-    if (demographic === 'Market Traders' && sector.includes('Market')) baseLatent += 0.26;
-    if (demographic === 'Parents & Clinic Visitors' && sector.includes('Dispensary') && !treatmentExposed) {
+    if (demographic === 'Market Traders' && /(market|milk|trade|coop)/.test(secLow)) baseLatent += 0.26;
+    if (demographic === 'Parents & Clinic Visitors' && /(dispensar|clinic|health)/.test(secLow) && !treatmentExposed) {
       baseLatent -= 0.34;
     }
 
@@ -305,7 +445,7 @@ export function generateCivicDataset(
         ? 1.24 + rand() * 0.2
         : 1.0 + (rand() - 0.5) * 0.2;
 
-    const excerptBank = SAMPLE_EXCERPTS[sector];
+    const excerptBank = getExcerptsForSector(sector, ward.name);
     const excerpt =
       sarcasmProbability > 0.7
         ? excerptBank.sarc
@@ -844,70 +984,1124 @@ export function trainStatisticalPipeline(
   };
 }
 
-export function parseCsvToCivicRecords(
+export function slugifyId(text: string): string {
+  const s = text
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return s || `item-${Date.now()}`;
+}
+
+export function splitCsvRow(line: string): string[] {
+  const out: string[] = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        cur += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === ',' && !inQuotes) {
+      out.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  out.push(cur.trim());
+  return out;
+}
+
+export interface CustomConstituencyConfig {
+  id?: string;
+  name: string;
+  county: string;
+  registeredVoters: number;
+  discretionaryBudgetM: number;
+  wardNames: string[];
+  sectorNames?: string[];
+  baselineApprovalPct?: number;
+  wardApprovalMap?: Map<string, number>;
+}
+
+export function createCustomConstituencyProfile(
+  config: CustomConstituencyConfig
+): ConstituencyProfile {
+  const cleanName = config.name.trim() || 'New Constituency';
+  const cleanCounty = config.county.trim() || 'County Government';
+  const id = config.id || slugifyId(cleanName);
+  const votersTotal = Math.max(10_000, Math.round(config.registeredVoters || 110_000));
+  const budgetTotal = Math.max(40, Math.round(config.discretionaryBudgetM || 150));
+
+  const wardNames =
+    config.wardNames.length > 0
+      ? config.wardNames.map((w) => w.trim()).filter(Boolean)
+      : ['Central Ward', 'North Ward', 'South Ward', 'Market Ward'];
+
+  const sectorNames =
+    config.sectorNames && config.sectorNames.length > 0
+      ? config.sectorNames.map((s) => s.trim()).filter(Boolean)
+      : [...DEFAULT_SECTORS];
+
+  const baseOverall = Math.min(68, Math.max(38, config.baselineApprovalPct ?? 51.2));
+  const perWardVoters = Math.round(votersTotal / wardNames.length);
+
+  const wards = wardNames.map((wName, idx) => {
+    const empBase = config.wardApprovalMap?.get(wName.toLowerCase());
+    const mrp = Number(
+      Math.min(72, Math.max(36, empBase ?? baseOverall + ((idx % 3) - 1) * 2.8)).toFixed(1)
+    );
+    const baseline = Number(Math.max(32, mrp - 4.1).toFixed(1));
+    const secHint = sectorNames[idx % sectorNames.length] ?? 'Local services';
+    return {
+      id: slugifyId(wName) + `-${idx + 1}`,
+      name: wName,
+      registeredVoters: perWardVoters,
+      swingElasticity: Number((0.72 + ((idx * 7) % 21) / 100).toFixed(2)),
+      baselineSupport: baseline,
+      mrpApproval: mrp,
+      bym2SpatialResidual: Number((((idx % 5) - 2) * 0.7).toFixed(1)),
+      topPainPoint: `${secHint} delivery & ward service access`,
+      mandateGap: 'County vs. NG-CDF project visibility overlap',
+    };
+  });
+
+  const sectorShareCount = Math.max(1, sectorNames.length);
+  const perSectorAlloc = Math.max(12, Math.round(budgetTotal / sectorShareCount));
+
+  const causalSectors = sectorNames.map((secName, idx) => {
+    const owner = inferMandateOwner(secName);
+    const cate = Number(Math.max(2.4, 4.7 - idx * 0.4).toFixed(1));
+    return {
+      id: `${slugifyId(secName)}-${idx}`,
+      sector: secName,
+      mandateOwner: owner,
+      modelFamily: idx % 2 === 0 ? 'Causal Forest (GRF)' : 'Staggered DML-DiD (CatBoost)',
+      cateVoteLiftPts: cate,
+      ciLow: Number((cate - 1.2).toFixed(1)),
+      ciHigh: Number((cate + 1.2).toFixed(1)),
+      costPerVoteKes: 1350 + idx * 170,
+      minBudgetM: Math.max(5, Math.round(perSectorAlloc * 0.4)),
+      maxBudgetM: Math.max(25, Math.round(perSectorAlloc * 2.2)),
+      defaultAllocationM: perSectorAlloc,
+      diminishingFactor: 0.7,
+      eventStudy: [
+        { period: 't-3', lift: -0.1, se: 0.4 },
+        { period: 't-2', lift: 0.1, se: 0.4 },
+        { period: 't-1', lift: 0.0, se: 0.4 },
+        { period: 't0', lift: Number((cate * 0.35).toFixed(1)), se: 0.5 },
+        { period: 't+1', lift: Number((cate * 0.65).toFixed(1)), se: 0.5 },
+        { period: 't+2', lift: Number((cate * 0.9).toFixed(1)), se: 0.6 },
+        { period: 't+3', lift: cate, se: 0.6 },
+      ],
+    };
+  });
+
+  const leadWard = wards[0].name;
+  const secondWard = wards[1]?.name ?? leadWard;
+  const leadSector = sectorNames[0];
+  const secondSector = sectorNames[1] ?? leadSector;
+
+  return {
+    id,
+    name: cleanName,
+    county: cleanCounty,
+    registeredVoters: votersTotal,
+    discretionaryBudgetM: budgetTotal,
+    baselineApproval: Number((baseOverall - 4.4).toFixed(1)),
+    mrpApproval: baseOverall,
+    trollAdjustedApproval: Number((baseOverall + 2.4).toFixed(1)),
+    forecast90d: Number((baseOverall + 5.1).toFixed(1)),
+    ldpNoiseSigma: 2.0,
+    wards,
+    trajectory: [
+      { day: -60, label: 'T-60d', rawPoll: baseOverall - 6, mrpCorrected: baseOverall - 3, trollAdjusted: baseOverall - 1.5, ciLower95: baseOverall - 5, ciUpper95: baseOverall + 2, ciLower50: baseOverall - 3, ciUpper50: baseOverall, isForecast: false },
+      { day: -45, label: 'T-45d', rawPoll: baseOverall - 5.5, mrpCorrected: baseOverall - 2.2, trollAdjusted: baseOverall - 0.8, ciLower95: baseOverall - 4.2, ciUpper95: baseOverall + 2.6, ciLower50: baseOverall - 2.2, ciUpper50: baseOverall + 0.6, isForecast: false },
+      { day: -30, label: 'T-30d', rawPoll: baseOverall - 5.9, mrpCorrected: baseOverall - 1.5, trollAdjusted: baseOverall + 0.3, ciLower95: baseOverall - 3.1, ciUpper95: baseOverall + 3.7, ciLower50: baseOverall - 1.1, ciUpper50: baseOverall + 1.7, isForecast: false },
+      { day: -15, label: 'T-15d', rawPoll: baseOverall - 4.8, mrpCorrected: baseOverall - 0.7, trollAdjusted: baseOverall + 1.4, ciLower95: baseOverall - 2, ciUpper95: baseOverall + 4.8, ciLower50: baseOverall, ciUpper50: baseOverall + 2.8, isForecast: false },
+      { day: 0, label: 'Today', rawPoll: baseOverall - 4.4, mrpCorrected: baseOverall, trollAdjusted: baseOverall + 2.4, ciLower95: baseOverall - 1, ciUpper95: baseOverall + 5.8, ciLower50: baseOverall + 1, ciUpper50: baseOverall + 3.8, isForecast: false },
+      { day: 30, label: '+30d', rawPoll: baseOverall - 3.6, mrpCorrected: baseOverall + 1.1, trollAdjusted: baseOverall + 3.3, ciLower95: baseOverall - 1, ciUpper95: baseOverall + 7.6, ciLower50: baseOverall + 1.7, ciUpper50: baseOverall + 4.9, isForecast: true },
+      { day: 60, label: '+60d', rawPoll: baseOverall - 2.8, mrpCorrected: baseOverall + 2.2, trollAdjusted: baseOverall + 4.2, ciLower95: baseOverall - 1.2, ciUpper95: baseOverall + 9.6, ciLower50: baseOverall + 2.2, ciUpper50: baseOverall + 6.2, isForecast: true },
+      { day: 90, label: '+90d', rawPoll: baseOverall - 2.0, mrpCorrected: baseOverall + 3.1, trollAdjusted: baseOverall + 5.1, ciLower95: baseOverall - 1.5, ciUpper95: baseOverall + 11.7, ciLower50: baseOverall + 2.6, ciUpper50: baseOverall + 7.6, isForecast: true },
+    ],
+    causalSectors,
+    mandateNodes: [
+      {
+        id: `mp-${id}`,
+        label: `Area MP (${cleanName})`,
+        aliases: ['Constituency MP', 'NG-CDF Patron'],
+        role: 'Constituency MP & NG-CDF Patron',
+        statutoryMandate: 'NG-CDF',
+        attributedProjects: 14,
+        hijackedClaims: 2,
+      },
+      {
+        id: `gov-${id}`,
+        label: `County Executive (${cleanCounty})`,
+        aliases: ['County Governor', 'County CEC'],
+        role: 'County Governor & Executive Cabinet',
+        statutoryMandate: 'County Executive',
+        attributedProjects: 22,
+        hijackedClaims: 3,
+      },
+    ],
+    mandateClaims: [
+      {
+        id: `mc-${id}-1`,
+        sourceChannel: `${leadWard} Traders Forum`,
+        timestamp: '3h ago',
+        rawQuote: `"${leadSector} in ${leadWard} needs urgent verification between Constituency MP and ${cleanCounty}."`,
+        aliasDetected: 'Constituency MP',
+        resolvedLeader: `Area MP (${cleanName})`,
+        claimedOwner: 'NG-CDF',
+        trueLegalOwner: inferMandateOwner(leadSector),
+        verdict: inferMandateOwner(leadSector) === 'NG-CDF' ? 'Verified Credit' : 'Credit Hijacking',
+        rotateScore: 0.91,
+        legalBasis: 'Fourth Schedule / NG-CDF Act statutory mandate boundaries.',
+      },
+    ],
+    speechSamples: [
+      {
+        id: `sp-${id}-1`,
+        ward: leadWard,
+        channel: 'Local Morning Radio Call-In',
+        languages: ['Translated from Swahili / Local Vernacular'],
+        transcript: `"This ${leadWard} ${secondSector} work looks great on posters, yet residents are still queuing!"`,
+        englishGloss: `Sarcastic emphasis highlights delivery gap in ${leadWard}.`,
+        literalPolarity: 0.34,
+        wavlmSarcasmProb: 0.89,
+        correctedPolarity: -0.72,
+        sarcasmTriggers: ['mocking pitch jump (+34Hz)', 'contrast pause'],
+        pitchContour: [142, 149, 145, 138, 178, 184, 140, 128, 122, 118],
+        demographicSegment: 'Market Traders & Parents',
+      },
+    ],
+    demographicSpans: [
+      {
+        segment: 'Parents & Households',
+        aspect: leadSector,
+        opinionTerm: `priority in ${leadWard}`,
+        sentiment: 'Mixed',
+        blameTarget: `${inferMandateOwner(leadSector)}`,
+        conformalCoverage: '95% set: {Mixed}',
+        sampleSharePct: 38,
+      },
+      {
+        segment: 'Market Traders & Farmers',
+        aspect: secondSector,
+        opinionTerm: `evening trade & transport in ${secondWard}`,
+        sentiment: 'Positive',
+        blameTarget: `${inferMandateOwner(secondSector)} (Credit)`,
+        conformalCoverage: '95% set: {Positive}',
+        sampleSharePct: 32,
+      },
+    ],
+    trollClusters: [
+      {
+        id: `tc-${id}-1`,
+        clusterName: `Ring ${cleanName.slice(0, 6)}-01 (WhatsApp Forward Echo)`,
+        lshSignature: 'LSH-6c14a92e',
+        nodeCount: 24,
+        synchronizedPosts: 280,
+        dominantNarrative: `Copy-pasted rumor targeting ${leadWard} project spending.`,
+        rgatAnomalyScore: 0.91,
+        labseCrossLingualMatch: 0.88,
+        targetEntity: inferMandateOwner(leadSector),
+        sentimentSkewPts: -1.6,
+        sampleScript: `"Forwarded across ${leadWard} groups: All ${leadSector} funds vanished overnight!"`,
+      },
+    ],
+    satelliteAudits: [
+      {
+        id: `sat-${id}-1`,
+        projectTitle: `${leadWard} ${leadSector} Verification`,
+        ward: leadWard,
+        mandateOwner: inferMandateOwner(leadSector) === 'NG-CDF' ? 'NG-CDF' : 'County Executive',
+        contractorClaimPct: 95,
+        segformerVerifiedPct: 86,
+        pavedAreaSqm: 11200,
+        roofFootprintSqm: 840,
+        drainageContinuityPct: 82,
+        status: 'Verified Complete',
+        summary: `Initial baseline audit configured for ${cleanName} (${leadWard}). Upload custom field photos below to verify.`,
+      },
+    ],
+  };
+}
+
+function inferPolarityFromText(text: string): number {
+  const low = text.toLowerCase();
+  const posWords = ['good', 'great', 'stocked', 'clean', 'working', 'thank', 'cleared', 'paid', 'safe', 'dropped', 'nzuri', 'safi', 'poa', 'asante'];
+  const negWords = ['empty', 'stockout', 'mud', 'bad', 'outage', 'delayed', 'stuck', 'broken', 'corrupt', 'dry', 'mbaya', 'hakuna', 'mbovu', 'shida'];
+  let score = 0.05;
+  for (const w of posWords) if (low.includes(w)) score += 0.35;
+  for (const w of negWords) if (low.includes(w)) score -= 0.42;
+  return Number(Math.max(-0.98, Math.min(0.98, score)).toFixed(2));
+}
+
+export interface CsvOnboardingResult {
+  constituency: ConstituencyProfile;
+  records: CivicRecord[];
+  discoveredWards: string[];
+  discoveredSectors: string[];
+  createdNewConstituency: boolean;
+}
+
+function inferSectorFromText(text: string, availableSectors: string[]): string {
+  const low = text.toLowerCase();
+  const findMatch = (pattern: RegExp) => availableSectors.find((s) => pattern.test(s.toLowerCase()));
+  if (/(clinic|dispensar|drug|amoxicillin|paracetamol|medicine|maternal|hospital|nurse)/.test(low)) {
+    return findMatch(/(dispensar|clinic|health|maternal)/) ?? 'Dispensary Drug Stocking & Maternal Wing';
+  }
+  if (/(water|borehole|tap|kiosk|piping|standpipe|tank|pump|dry)/.test(low)) {
+    return findMatch(/(water|borehole|piping|standpipe)/) ?? 'Solarized Boreholes & Kiosk Piping';
+  }
+  if (/(road|tarmac|culvert|mud|drain|bridge|highway|matatu|pothole)/.test(low)) {
+    return findMatch(/(road|tarmac|culvert|drain)/) ?? 'Last-Mile Tarmac & Storm Culverts';
+  }
+  if (/(bursar|school|tvet|fees|cheque|classroom|polytechnic|student)/.test(low)) {
+    return findMatch(/(bursar|school|tvet|education)/) ?? 'Secondary & TVET Digital Bursaries';
+  }
+  if (/(market|shed|floodlight|stall|light|trader|solar)/.test(low)) {
+    return findMatch(/(market|shed|floodlight|light)/) ?? 'Solar Market Sheds & Floodlights';
+  }
+  if (/(milk|dairy|cooler|coffee|tea|agri|coop|farmer)/.test(low)) {
+    return findMatch(/(milk|dairy|coop|agri)/) ?? availableSectors[0] ?? 'Dispensary Drug Stocking & Maternal Wing';
+  }
+  return availableSectors[0] ?? 'Dispensary Drug Stocking & Maternal Wing';
+}
+
+function inferLanguageFromText(text: string): string {
+  const low = text.toLowerCase();
+  if (/\b(maze|msee|buda|mbaya|nomaree|kula|mhesh)\b/.test(low)) return 'Sheng';
+  if (/\b(piny|ng'ato|ot|chiemo|pi|koth|wuod)\b/.test(low)) return 'Dholuo';
+  if (/\b(ngai|muthoni|riika|kura|nyumba|ndawa)\b/.test(low)) return 'Kikuyu';
+  if (/\b(hakuna|bado|sana|dawa|barabara|shule|serikali|maji|tafadhali|asante)\b/.test(low)) return 'Swahili';
+  return 'English';
+}
+
+export interface NormalizedRawRow {
+  wardRaw: string;
+  channel: string;
+  language: string;
+  demographic: string;
+  sector: string;
+  treatmentExposed: boolean | null; // null if absent in source feed, can be filled by Delivery Ledger
+  trueMandate: 'NG-CDF' | 'County Executive' | 'National / KeRRA';
+  mandateClaimed: 'NG-CDF' | 'County Executive' | 'National / KeRRA';
+  rawPolarity: number;
+  sarcasmProbability: number;
+  correctedPolarity: number;
+  isBot: boolean;
+  dayOffset: number;
+  sampleWeight: number;
+  rawExcerpt: string;
+}
+
+function parseMandateLabel(
+  val: string | undefined,
+  fallback: 'NG-CDF' | 'County Executive' | 'National / KeRRA'
+): 'NG-CDF' | 'County Executive' | 'National / KeRRA' {
+  const low = (val ?? '').toLowerCase();
+  if (low.includes('cdf') || low.includes('mp') || low.includes('constituency office')) return 'NG-CDF';
+  if (low.includes('national') || low.includes('kerra') || low.includes('kenha'))
+    return 'National / KeRRA';
+  if (low.includes('county') || low.includes('gov') || low.includes('mca')) return 'County Executive';
+  return fallback;
+}
+
+function parseFlexibleDateOffset(val: string | undefined, fallbackIdx: number): number {
+  if (!val) return -(fallbackIdx % 60);
+  const trimmed = val.trim();
+  const num = Number(trimmed);
+  if (!Number.isNaN(num)) {
+    return Math.max(-60, Math.min(0, Math.round(num)));
+  }
+  // Support DD/MM/YYYY or ISO date strings
+  const ddmmyy = trimmed.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})/);
+  let parsedMs = NaN;
+  if (ddmmyy) {
+    const day = Number(ddmmyy[1]);
+    const mon = Number(ddmmyy[2]) - 1;
+    let yr = Number(ddmmyy[3]);
+    if (yr < 100) yr += 2000;
+    parsedMs = Date.UTC(yr, mon, day);
+  } else {
+    parsedMs = Date.parse(trimmed);
+  }
+  if (!Number.isNaN(parsedMs)) {
+    const diffDays = Math.round((parsedMs - Date.now()) / 86_400_000);
+    return Math.max(-60, Math.min(0, diffDays));
+  }
+  return -(fallbackIdx % 60);
+}
+
+/**
+ * Parses WhatsApp mobile/desktop "Export Chat Without Media" (.txt) files into normalized rows.
+ * Supports Android ("12/11/2026, 09:14 - +254 712 345678: msg") and iOS ("[12/11/2026, 09:14:22] ~Name: msg").
+ */
+export function parseWhatsAppTxtRows(
+  rawText: string,
+  options: {
+    defaultWard: string;
+    availableWards: string[];
+    availableSectors: string[];
+    defaultDemographic?: string;
+  }
+): NormalizedRawRow[] {
+  const lines = rawText.split(/\r?\n/);
+  const msgRegex =
+    /^(?:\[?(\d{1,2}\/\d{1,2}\/\d{2,4}),?\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s?[APMapm]{2})?\]?\s*(?:-|\])?\s*)([^:]{1,60}):\s*(.*)$/;
+
+  const messages: { dateStr: string; sender: string; body: string }[] = [];
+  for (const rawLine of lines) {
+    const line = rawLine.replace(/[\u200e\u200f]/g, '').trim();
+    if (!line) continue;
+    const match = line.match(msgRegex);
+    if (match) {
+      messages.push({
+        dateStr: match[1],
+        sender: match[2].trim(),
+        body: match[3].trim(),
+      });
+    } else if (messages.length > 0 && !/^\d{1,2}\/\d{1,2}\/\d{2,4}/.test(line)) {
+      messages[messages.length - 1].body += ` ${line}`;
+    }
+  }
+
+  const systemNoise =
+    /(messages and calls are end-to-end encrypted|<media omitted>|this message was deleted|joined using this group|changed the subject|changed this group|added |left$)/i;
+
+  const filtered = messages.filter((m) => m.body.length >= 6 && !systemNoise.test(m.body));
+
+  // Count repeated scripts across WhatsApp export to catch copy-paste bot blasts
+  const normCounts = new Map<string, number>();
+  for (const m of filtered) {
+    const key = m.body.toLowerCase().replace(/[^a-z0-9\s]/g, '').trim().slice(0, 90);
+    normCounts.set(key, (normCounts.get(key) ?? 0) + 1);
+  }
+
+  const out: NormalizedRawRow[] = [];
+  filtered.forEach((m, idx) => {
+    const key = m.body.toLowerCase().replace(/[^a-z0-9\s]/g, '').trim().slice(0, 90);
+    const isBot = (normCounts.get(key) ?? 0) >= 3;
+
+    // Detect if a known ward name is mentioned inside the WhatsApp message
+    const lowerBody = m.body.toLowerCase();
+    const detectedWard =
+      options.availableWards.find((w) => lowerBody.includes(w.toLowerCase())) ?? options.defaultWard;
+
+    const sector = inferSectorFromText(m.body, options.availableSectors);
+    const rawPolarity = inferPolarityFromText(m.body);
+    const sarcasmProbability = /["“']/.test(m.body) && rawPolarity > 0 ? 0.84 : 0.1;
+    const correctedPolarity =
+      sarcasmProbability > 0.7 && rawPolarity > 0
+        ? Number((-Math.abs(rawPolarity) * 0.85).toFixed(2))
+        : rawPolarity;
+
+    const senderPhoneMatch = m.sender.match(/(?:\+?254|0)[17][\d\s-]{7,11}/);
+    const rawExcerpt = senderPhoneMatch
+      ? `[From ${senderPhoneMatch[0].replace(/[\s-]+/g, '')}] ${m.body}`
+      : m.body;
+
+    const defaultMandate = inferMandateOwner(sector);
+    const claimedMandate = parseMandateLabel(m.body, defaultMandate);
+
+    out.push({
+      wardRaw: detectedWard,
+      channel: 'WhatsApp Group',
+      language: inferLanguageFromText(m.body),
+      demographic: options.defaultDemographic ?? 'Peri-Urban Households',
+      sector,
+      treatmentExposed: null,
+      trueMandate: defaultMandate,
+      mandateClaimed: claimedMandate,
+      rawPolarity,
+      sarcasmProbability,
+      correctedPolarity,
+      isBot,
+      dayOffset: parseFlexibleDateOffset(m.dateStr, idx),
+      sampleWeight: 1.0,
+      rawExcerpt,
+    });
+  });
+
+  return out;
+}
+
+export function parseCsvRowsFlexible(
   csvText: string,
-  constituency: ConstituencyProfile
-): CivicRecord[] {
+  options: {
+    defaultWard: string;
+    defaultChannel?: string;
+    defaultDemographic?: string;
+    availableSectors: string[];
+  }
+): NormalizedRawRow[] {
   const lines = csvText
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter((l) => l.length > 0);
   if (lines.length < 2) return [];
 
-  const header = lines[0].toLowerCase().split(',').map((h) => h.trim());
-  const idxWard = header.findIndex((h) => h.includes('ward'));
-  const idxChannel = header.findIndex((h) => h.includes('channel'));
-  const idxLang = header.findIndex((h) => h.includes('lang'));
-  const idxDemo = header.findIndex((h) => h.includes('demo'));
-  const idxSector = header.findIndex((h) => h.includes('sector'));
-  const idxPolar = header.findIndex((h) => h.includes('polar') || h.includes('sentiment'));
-  const idxBot = header.findIndex((h) => h.includes('bot'));
-  const idxText = header.findIndex((h) => h.includes('text') || h.includes('excerpt'));
+  const header = splitCsvRow(lines[0]).map((h) => h.toLowerCase().replace(/^"|"$/g, ''));
+  const findCol = (preds: string[]) =>
+    header.findIndex((h) => preds.some((p) => h === p || h.includes(p)));
 
-  const records: CivicRecord[] = [];
-  const defaultWard = constituency.wards[0];
+  // Handles standard schema + verbose Google Forms / KoboCollect / USSD / Radio headers
+  const idxWard = findCol(['ward', 'location', 'which ward']);
+  const idxChannel = findCol(['channel', 'source', 'medium', 'station', 'feed']);
+  const idxLang = findCol(['lang', 'dialect']);
+  const idxDemo = findCol(['demo', 'segment', 'voter group', 'group', 'occupation']);
+  const idxSector = findCol(['sector', 'project', 'service', 'topic', 'main issue', 'priority']);
+  const idxTreat = findCol(['treatment', 'delivered', 'served', 'exposed', 'working', 'stocked']);
+  const idxTrueMandate = findCol(['true_mandate', 'legal_owner', 'owner', 'responsible']);
+  const idxClaimedMandate = findCol(['mandate_claimed', 'claimed_owner', 'voter blames', 'credited']);
+  const idxPolar = findCol(['polar', 'sentiment', 'score']);
+  const idxRating = findCol(['rating', 'satisfaction', 'stars', 'score_1_5']);
+  const idxSarcasm = findCol(['sarcasm']);
+  const idxBot = findCol(['is_bot', 'bot', 'duplicate']);
+  const idxDay = findCol(['day_offset', 'days_ago', 'timestamp', 'submission', 'created_at', 'date', 'day']);
+  const idxWeight = findCol(['sample_weight', 'weight']);
+  const idxText = findCol(['text', 'excerpt', 'message', 'comment', 'transcript', 'what did', 'quote', 'reply']);
+
+  const parsedRows: NormalizedRawRow[] = [];
 
   for (let i = 1; i < lines.length; i++) {
-    const cols = lines[i].split(',').map((c) => c.trim().replace(/^"|"$/g, ''));
-    const wardNameRaw = idxWard >= 0 ? cols[idxWard] : defaultWard.name;
-    const matchedWard =
-      constituency.wards.find((w) => w.name.toLowerCase() === wardNameRaw?.toLowerCase()) ??
-      constituency.wards[i % constituency.wards.length];
+    const cols = splitCsvRow(lines[i]);
+    if (cols.length === 1 && cols[0] === '') continue;
 
-    const polarity = idxPolar >= 0 ? Number(cols[idxPolar]) || 0 : ((i % 5) - 2) * 0.35;
-    const isBot = idxBot >= 0 ? cols[idxBot]?.toLowerCase() === 'true' || cols[idxBot] === '1' : false;
-    const sectorRaw = (idxSector >= 0 && cols[idxSector]) || 'Dispensary Drug Stocking & Maternal Wing';
-    const rawExcerpt = (idxText >= 0 && cols[idxText]) || 'Imported voter record from CSV.';
+    const wardRaw = (idxWard >= 0 ? cols[idxWard] : options.defaultWard)?.trim() || '';
+    const rawExcerpt =
+      (idxText >= 0 ? cols[idxText]?.trim() : '') ||
+      `Imported civic observation (${options.defaultChannel ?? 'Field Survey'}).`;
 
-    records.push({
-      id: i,
-      constituencyId: constituency.id,
-      wardId: matchedWard.id,
-      rawWardTag: wardNameRaw || '',
-      wardName: matchedWard.name,
-      dayOffset: -(i % 60),
-      channel: ((idxChannel >= 0 && cols[idxChannel]) as CivicChannel) || 'WhatsApp Group',
-      language: ((idxLang >= 0 && cols[idxLang]) as CivicLanguage) || 'Swahili',
+    const sectorRaw = idxSector >= 0 ? cols[idxSector]?.trim() : '';
+    const sector = sectorRaw || inferSectorFromText(rawExcerpt, options.availableSectors);
+
+    // Support both -1..+1 polarity and 1..5 Likert rating from Google Forms / KoboCollect / USSD
+    let rawPolarity: number;
+    if (idxPolar >= 0 && cols[idxPolar] !== '' && !Number.isNaN(Number(cols[idxPolar]))) {
+      const val = Number(cols[idxPolar]);
+      rawPolarity = val > 1 && val <= 5 ? Number((((val - 3) / 2) * 0.9).toFixed(2)) : Math.max(-1, Math.min(1, val));
+    } else if (idxRating >= 0 && cols[idxRating] !== '' && !Number.isNaN(Number(cols[idxRating]))) {
+      const rVal = Math.max(1, Math.min(5, Number(cols[idxRating])));
+      rawPolarity = Number((((rVal - 3) / 2) * 0.9).toFixed(2));
+    } else {
+      rawPolarity = inferPolarityFromText(rawExcerpt);
+    }
+
+    const sarcasmRaw =
+      idxSarcasm >= 0 && cols[idxSarcasm] !== '' && !Number.isNaN(Number(cols[idxSarcasm]))
+        ? Math.max(0, Math.min(1, Number(cols[idxSarcasm])))
+        : /["“']/.test(rawExcerpt) && rawPolarity > 0
+        ? 0.82
+        : 0.1;
+
+    const correctedPolarity =
+      sarcasmRaw > 0.7 && rawPolarity > 0 ? Number((-Math.abs(rawPolarity) * 0.85).toFixed(2)) : rawPolarity;
+
+    const botVal = idxBot >= 0 ? cols[idxBot]?.toLowerCase() : '';
+    const isBot = botVal === 'true' || botVal === '1' || botVal === 'yes';
+
+    const treatVal = idxTreat >= 0 ? cols[idxTreat]?.toLowerCase().trim() : '';
+    let treatmentExposed: boolean | null = null;
+    if (idxTreat >= 0 && treatVal !== '') {
+      if (['true', '1', 'yes', 'y', 'working', 'delivered', 'stocked'].includes(treatVal)) {
+        treatmentExposed = true;
+      } else if (['false', '0', 'no', 'n', 'stalled', 'empty', 'unserved'].includes(treatVal)) {
+        treatmentExposed = false;
+      }
+    }
+
+    const defaultMandate = inferMandateOwner(sector);
+    const trueMandate = parseMandateLabel(
+      idxTrueMandate >= 0 ? cols[idxTrueMandate] : undefined,
+      defaultMandate
+    );
+    const mandateClaimed = parseMandateLabel(
+      idxClaimedMandate >= 0 ? cols[idxClaimedMandate] : undefined,
+      trueMandate
+    );
+
+    const dayOffset = parseFlexibleDateOffset(
+      idxDay >= 0 ? cols[idxDay] : undefined,
+      i - 1
+    );
+
+    const wtRaw = idxWeight >= 0 ? Number(cols[idxWeight]) : NaN;
+    const sampleWeight = !Number.isNaN(wtRaw) && wtRaw > 0 ? Number(wtRaw.toFixed(2)) : 1.0;
+
+    parsedRows.push({
+      wardRaw,
+      channel:
+        (idxChannel >= 0 && cols[idxChannel]?.trim()) ||
+        options.defaultChannel ||
+        'Field SMS Poll',
+      language:
+        (idxLang >= 0 && cols[idxLang]?.trim()) || inferLanguageFromText(rawExcerpt),
       demographic:
-        ((idxDemo >= 0 && cols[idxDemo]) as CivicRecord['demographic']) || 'Parents & Clinic Visitors',
-      sector: (sectorRaw as CivicRecord['sector']) || 'Dispensary Drug Stocking & Maternal Wing',
-      mandateClaimed: sectorRaw.includes('Bursar') ? 'NG-CDF' : 'County Executive',
-      trueMandate: sectorRaw.includes('Bursar') ? 'NG-CDF' : 'County Executive',
-      rawPolarity: polarity,
-      sarcasmProbability: polarity < 0 ? 0.25 : 0.1,
-      correctedPolarity: polarity,
-      hasPiiLeak: /\b07\d{8}\b/.test(rawExcerpt),
-      hasMissingWard: !wardNameRaw || wardNameRaw.trim().length === 0,
-      isBotCluster: isBot,
-      botClusterId: isBot ? 'Uploaded Bot Ring' : null,
-      lshBucket: isBot ? 'LSH-BOT-CSV' : `LSH-CSV-${i % 50}`,
-      treatmentExposed: i % 2 === 0,
-      sampleWeight: 1.0,
-      ldpPerturbedVote: polarity > 0 ? 1 : 0,
+        (idxDemo >= 0 && cols[idxDemo]?.trim()) ||
+        options.defaultDemographic ||
+        'Peri-Urban Households',
+      sector,
+      treatmentExposed,
+      trueMandate,
+      mandateClaimed,
+      rawPolarity,
+      sarcasmProbability: sarcasmRaw,
+      correctedPolarity,
+      isBot,
+      dayOffset,
+      sampleWeight,
       rawExcerpt,
-      excerpt: rawExcerpt.replace(/\b07\d{8}\b/g, '[REDACTED_PHONE]'),
     });
   }
 
-  return records;
+  return parsedRows;
 }
+
+function finalizeRowsIntoOnboardingResult(
+  parsedRows: NormalizedRawRow[],
+  targetConstituency: ConstituencyProfile | null,
+  newConstituencyMeta?: {
+    name?: string;
+    county?: string;
+    registeredVoters?: number;
+    discretionaryBudgetM?: number;
+  },
+  deliveryLookup?: Record<string, string[]>
+): CsvOnboardingResult | null {
+  if (parsedRows.length === 0) return null;
+
+  const wardCounts = new Map<string, { pos: number; total: number }>();
+  const sectorSet = new Set<string>();
+
+  for (const row of parsedRows) {
+    if (row.wardRaw) {
+      const st = wardCounts.get(row.wardRaw) ?? { pos: 0, total: 0 };
+      st.total++;
+      if (row.correctedPolarity > 0) st.pos++;
+      wardCounts.set(row.wardRaw, st);
+    }
+    sectorSet.add(row.sector);
+  }
+
+  const discoveredWards = Array.from(wardCounts.keys());
+  const discoveredSectors = Array.from(sectorSet);
+
+  const wardApprovalMap = new Map<string, number>();
+  let totalPos = 0;
+  let totalKnown = 0;
+  for (const [wName, st] of wardCounts.entries()) {
+    const pct = st.total > 0 ? (st.pos / st.total) * 100 : 51.0;
+    wardApprovalMap.set(wName.toLowerCase(), Math.min(72, Math.max(36, pct)));
+    totalPos += st.pos;
+    totalKnown += st.total;
+  }
+  const avgPct = totalKnown > 0 ? (totalPos / totalKnown) * 100 : 51.2;
+
+  const existingWardsLower = new Set(
+    (targetConstituency?.wards ?? []).map((w) => w.name.toLowerCase())
+  );
+  const hasNewWards =
+    discoveredWards.length > 0 &&
+    discoveredWards.some((w) => !existingWardsLower.has(w.toLowerCase()));
+
+  let activeConstituency: ConstituencyProfile;
+  let createdNewConstituency = false;
+
+  if (!targetConstituency || newConstituencyMeta?.name || hasNewWards) {
+    createdNewConstituency = !targetConstituency || Boolean(newConstituencyMeta?.name) || hasNewWards;
+    const baseName =
+      newConstituencyMeta?.name?.trim() ||
+      (targetConstituency && !hasNewWards
+        ? targetConstituency.name
+        : discoveredWards[0]
+        ? `${discoveredWards[0]} Constituency`
+        : 'Custom Constituency');
+
+    const mergedWardNames =
+      discoveredWards.length > 0
+        ? Array.from(new Set([...(targetConstituency && !newConstituencyMeta?.name ? targetConstituency.wards.map((w) => w.name) : []), ...discoveredWards]))
+        : targetConstituency?.wards.map((w) => w.name) ?? ['Ward 1', 'Ward 2'];
+
+    activeConstituency = createCustomConstituencyProfile({
+      id: newConstituencyMeta?.name
+        ? slugifyId(baseName)
+        : targetConstituency && !hasNewWards
+        ? targetConstituency.id
+        : slugifyId(baseName + '-' + Date.now().toString().slice(-4)),
+      name: baseName,
+      county: newConstituencyMeta?.county?.trim() || targetConstituency?.county || 'Custom County',
+      registeredVoters:
+        newConstituencyMeta?.registeredVoters || targetConstituency?.registeredVoters || 120_000,
+      discretionaryBudgetM:
+        newConstituencyMeta?.discretionaryBudgetM || targetConstituency?.discretionaryBudgetM || 160,
+      wardNames: mergedWardNames,
+      sectorNames: discoveredSectors.length > 0 ? discoveredSectors : [...DEFAULT_SECTORS],
+      baselineApprovalPct: avgPct,
+      wardApprovalMap,
+    });
+  } else {
+    activeConstituency = targetConstituency;
+  }
+
+  const wardLookup = new Map(activeConstituency.wards.map((w) => [w.name.toLowerCase(), w]));
+  const fallbackWard = activeConstituency.wards[0];
+
+  // Cross-feed duplicate/bot blast detection across merged records
+  const textFreq = new Map<string, number>();
+  for (const row of parsedRows) {
+    const key = row.rawExcerpt.toLowerCase().replace(/[^a-z0-9\s]/g, '').trim().slice(0, 80);
+    if (key.length > 10) textFreq.set(key, (textFreq.get(key) ?? 0) + 1);
+  }
+
+  const records: CivicRecord[] = parsedRows.map((row, idx) => {
+    const matchedWard =
+      (row.wardRaw ? wardLookup.get(row.wardRaw.toLowerCase()) : undefined) ??
+      activeConstituency.wards[idx % activeConstituency.wards.length] ??
+      fallbackWard;
+
+    const piiRegex = /(?:\+?254|0)[17]\d{8}/g;
+    const hasPiiLeak = piiRegex.test(row.rawExcerpt);
+
+    const textKey = row.rawExcerpt.toLowerCase().replace(/[^a-z0-9\s]/g, '').trim().slice(0, 80);
+    const isCrossFeedDupBot =
+      row.isBot ||
+      ((row.channel === 'WhatsApp Group' || row.channel === 'Field SMS Poll') &&
+        (textFreq.get(textKey) ?? 0) >= 3);
+
+    // Join treatment_exposed from Project Delivery Ledger if source feed left it blank
+    let treatmentExposed = row.treatmentExposed;
+    if (treatmentExposed === null) {
+      const wardDelivered = deliveryLookup?.[matchedWard.name];
+      if (wardDelivered) {
+        treatmentExposed = wardDelivered.some(
+          (s) => s.toLowerCase() === row.sector.toLowerCase()
+        );
+      } else {
+        treatmentExposed = row.correctedPolarity >= 0;
+      }
+    }
+
+    return {
+      id: idx + 1,
+      constituencyId: activeConstituency.id,
+      wardId: matchedWard.id,
+      rawWardTag: row.wardRaw,
+      wardName: matchedWard.name,
+      dayOffset: row.dayOffset,
+      channel: row.channel,
+      language: row.language,
+      demographic: row.demographic,
+      sector: row.sector,
+      mandateClaimed: row.mandateClaimed,
+      trueMandate: row.trueMandate,
+      rawPolarity: row.rawPolarity,
+      sarcasmProbability: row.sarcasmProbability,
+      correctedPolarity: row.correctedPolarity,
+      hasPiiLeak,
+      hasMissingWard: row.wardRaw.length === 0,
+      isBotCluster: isCrossFeedDupBot,
+      botClusterId: isCrossFeedDupBot ? 'Merged Feed Bot Ring' : null,
+      lshBucket: isCrossFeedDupBot ? 'LSH-BOT-MERGE' : `LSH-CSV-${idx % 50}`,
+      treatmentExposed,
+      sampleWeight: row.sampleWeight,
+      ldpPerturbedVote: row.correctedPolarity > 0 ? 1 : 0,
+      rawExcerpt: row.rawExcerpt,
+      excerpt: row.rawExcerpt.replace(piiRegex, '[REDACTED_PHONE]'),
+    };
+  });
+
+  return {
+    constituency: activeConstituency,
+    records,
+    discoveredWards,
+    discoveredSectors,
+    createdNewConstituency,
+  };
+}
+
+export interface CsvOnboardingResult {
+  constituency: ConstituencyProfile;
+  records: CivicRecord[];
+  discoveredWards: string[];
+  discoveredSectors: string[];
+  createdNewConstituency: boolean;
+}
+
+export function parseAndOnboardCsv(
+  csvText: string,
+  targetConstituency: ConstituencyProfile | null,
+  newConstituencyMeta?: {
+    name?: string;
+    county?: string;
+    registeredVoters?: number;
+    discretionaryBudgetM?: number;
+  }
+): CsvOnboardingResult | null {
+  const sectors = targetConstituency?.causalSectors.map((s) => s.sector) ?? [...DEFAULT_SECTORS];
+  const parsedRows = parseCsvRowsFlexible(csvText, {
+    defaultWard: targetConstituency?.wards[0]?.name ?? '',
+    availableSectors: sectors,
+  });
+  return finalizeRowsIntoOnboardingResult(parsedRows, targetConstituency, newConstituencyMeta);
+}
+
+export function parseCsvToCivicRecords(
+  csvText: string,
+  constituency: ConstituencyProfile
+): CivicRecord[] {
+  const res = parseAndOnboardCsv(csvText, constituency);
+  return res ? res.records : [];
+}
+
+export type StagedFeedFormat = 'kobo_forms' | 'whatsapp_txt' | 'ussd_sms' | 'radio_log' | 'general_csv';
+
+export interface StagedFeedInput {
+  id: string;
+  fileName: string;
+  feedFormat: StagedFeedFormat;
+  rawText: string;
+  defaultWard: string;
+  defaultDemographic?: string;
+}
+
+export interface MergedFeedSummary {
+  fileName: string;
+  feedFormat: StagedFeedFormat;
+  rowCount: number;
+  missingWardRows: number;
+  piiRows: number;
+  botRows: number;
+}
+
+export interface MultiFeedMergeResult extends CsvOnboardingResult {
+  perFeedSummaries: MergedFeedSummary[];
+}
+
+export function mergeMultiFeedSources(
+  feeds: StagedFeedInput[],
+  targetConstituency: ConstituencyProfile | null,
+  deliveryLookup?: Record<string, string[]>,
+  newConstituencyMeta?: {
+    name?: string;
+    county?: string;
+    registeredVoters?: number;
+    discretionaryBudgetM?: number;
+  }
+): MultiFeedMergeResult | null {
+  const availableWards = targetConstituency?.wards.map((w) => w.name) ?? [];
+  const availableSectors =
+    targetConstituency?.causalSectors.map((s) => s.sector) ?? [...DEFAULT_SECTORS];
+
+  const allNormalized: NormalizedRawRow[] = [];
+  const perFeedSummaries: MergedFeedSummary[] = [];
+
+  for (const f of feeds) {
+    let rows: NormalizedRawRow[] = [];
+    if (f.feedFormat === 'whatsapp_txt' || f.fileName.toLowerCase().endsWith('.txt')) {
+      rows = parseWhatsAppTxtRows(f.rawText, {
+        defaultWard: f.defaultWard,
+        availableWards,
+        availableSectors,
+        defaultDemographic: f.defaultDemographic,
+      });
+    } else {
+      const channelByFormat: Record<StagedFeedFormat, string> = {
+        kobo_forms: 'Field SMS Poll',
+        ussd_sms: 'Field SMS Poll',
+        radio_log: 'Vernacular Radio',
+        whatsapp_txt: 'WhatsApp Group',
+        general_csv: 'Field SMS Poll',
+      };
+      rows = parseCsvRowsFlexible(f.rawText, {
+        defaultWard: f.defaultWard,
+        defaultChannel: channelByFormat[f.feedFormat],
+        defaultDemographic: f.defaultDemographic,
+        availableSectors,
+      });
+    }
+
+    const piiRegex = /(?:\+?254|0)[17]\d{8}/;
+    perFeedSummaries.push({
+      fileName: f.fileName,
+      feedFormat: f.feedFormat,
+      rowCount: rows.length,
+      missingWardRows: rows.filter((r) => !r.wardRaw).length,
+      piiRows: rows.filter((r) => piiRegex.test(r.rawExcerpt)).length,
+      botRows: rows.filter((r) => r.isBot).length,
+    });
+    allNormalized.push(...rows);
+  }
+
+  const finalized = finalizeRowsIntoOnboardingResult(
+    allNormalized,
+    targetConstituency,
+    newConstituencyMeta,
+    deliveryLookup
+  );
+  if (!finalized) return null;
+
+  return {
+    ...finalized,
+    perFeedSummaries,
+  };
+}
+
+export interface MobileFormQuestionSpec {
+  qNumber: string;
+  questionLabel: string;
+  fieldType: string;
+  csvColumn: string;
+  choicesOrValidation: string;
+  whyMandatory: string;
+}
+
+export const MOBILE_FORM_FIELDS: MobileFormQuestionSpec[] = [
+  {
+    qNumber: 'Q1',
+    questionLabel: 'Ward Name (Select Polling Ward)',
+    fieldType: 'Dropdown (select_one ward)',
+    csvColumn: 'ward',
+    choicesOrValidation: 'Required · Pre-loaded IEBC ward list for the constituency',
+    whyMandatory: 'Maps every interview directly to LightGBM ward support and swing elasticity.',
+  },
+  {
+    qNumber: 'Q2',
+    questionLabel: 'Collection Location / Point Type',
+    fieldType: 'Dropdown (select_one)',
+    csvColumn: 'channel',
+    choicesOrValidation: 'Field SMS Poll | Baraza Interview | Market Desk | Bodaboda Stage',
+    whyMandatory: 'Tracks channel reliability and rotates field enumerators away from echo chambers.',
+  },
+  {
+    qNumber: 'Q3',
+    questionLabel: 'Voter Segment / Livelihood Group',
+    fieldType: 'Dropdown (select_one)',
+    csvColumn: 'demographic',
+    choicesOrValidation: 'Market Traders | Parents & Clinic Visitors | Bodaboda & Youth | Peri-Urban Households',
+    whyMandatory: 'Required for Deep-MRP voter register weighting and group-split analysis.',
+  },
+  {
+    qNumber: 'Q4',
+    questionLabel: 'Language Used by Respondent',
+    fieldType: 'Dropdown (select_one)',
+    csvColumn: 'language',
+    choicesOrValidation: 'Swahili | Sheng | English | Kikuyu | Dholuo | Maa | Other Local',
+    whyMandatory: 'Activates code-switched and sarcasm-aware polarity checks.',
+  },
+  {
+    qNumber: 'Q5',
+    questionLabel: 'Primary Service or Project Discussed',
+    fieldType: 'Dropdown (select_one sector)',
+    csvColumn: 'sector',
+    choicesOrValidation: 'Your Constituency Services (e.g., Clinic Drugs, Water, Roads, Bursaries, Market Sheds)',
+    whyMandatory: 'Builds the Electorate Priority & Service Effectiveness leaderboard.',
+  },
+  {
+    qNumber: 'Q6',
+    questionLabel: 'Is this service actually delivered / working in this ward today?',
+    fieldType: 'Yes / No (1 or 0)',
+    csvColumn: 'treatment_exposed',
+    choicesOrValidation: 'Yes (1) | No (0) — or auto-joined from Ward Project Delivery Ledger',
+    whyMandatory: 'Critical treatment indicator (T) used by DML-DiD to prove causal vote lift.',
+  },
+  {
+    qNumber: 'Q7',
+    questionLabel: 'Voter Satisfaction Rating (1 = Very Angry, 5 = Strongly Supports)',
+    fieldType: 'Likert 1–5 Integer',
+    csvColumn: 'rating',
+    choicesOrValidation: '1 to 5 (Auto-scaled by ImaraTrack into -0.90 to +0.90 polarity)',
+    whyMandatory: 'Captures clean numerical sentiment even when notes are short.',
+  },
+  {
+    qNumber: 'Q8',
+    questionLabel: 'Exact Voter Remark + Who They Credit or Blame',
+    fieldType: 'Short Text + Mandate Choice',
+    csvColumn: 'text + mandate_claimed',
+    choicesOrValidation: 'Required verbatim quote + [NG-CDF | County Executive | National / KeRRA] (No voter ID/phone needed)',
+    whyMandatory: 'Trains the text classifier and catches credit hijacking early.',
+  },
+];
+
+export interface CollectionChannelSop {
+  id: string;
+  feedTitle: string;
+  targetMonthlyShare: string;
+  collectorRole: string;
+  toolsNeeded: string;
+  stepByStepCapture: [string, string, string, string];
+  qualityAndAntiBiasRule: string;
+  exportFormatAccepted: string;
+}
+
+export const COLLECTION_CHANNEL_SOPS: CollectionChannelSop[] = [
+  {
+    id: 'kobo-forms',
+    feedTitle: '1. Mobile Field Canvassers (KoboCollect / Google Forms)',
+    targetMonthlyShare: '8,000–12,000 rows/mo (45%)',
+    collectorRole: 'Ward Coordinators & Youth Enumerators (4–6 per ward)',
+    toolsNeeded: 'Android phone with free KoboCollect (works offline) or Google Forms link',
+    stepByStepCapture: [
+      'Load the 8-question form template onto ward coordinator smartphones every Monday morning.',
+      'Assign rotating shifts: 7–10am at clinics & water kiosks, 11am–2pm at markets, 3–6pm at bodaboda stages.',
+      'Each coordinator completes 25–30 short 60-second interviews daily (~600/week per ward); offline entries auto-sync when online.',
+      'Every Friday, the Data Lead downloads Responses -> CSV and drops it straight into the Multi-Feed Merger below.',
+    ],
+    qualityAndAntiBiasRule:
+      'Never ask leading questions ("Do you like our MP?"). Ask neutral service questions first, and cap youth stage interviews at 25% of daily quota so mothers and traders are not under-sampled.',
+    exportFormatAccepted: 'CSV (.csv) directly from Google Forms or KoboToolbox (auto-maps verbose headers & 1–5 Likert ratings).',
+  },
+  {
+    id: 'ussd-sms',
+    feedTitle: '2. Two-Way SMS & USSD Ward Shortcode Polls',
+    targetMonthlyShare: '5,000–8,000 rows/mo (30%)',
+    collectorRole: 'Campaign Digital Desk via Kenya Shortcode / Africa\'s Talking',
+    toolsNeeded: 'Toll-free USSD/SMS Gateway + Market / Radio Call-to-Action Posters',
+    stepByStepCapture: [
+      'Publish a free 3-step USSD menu or SMS keyword (*XXX*...#): Step 1 Ward Number -> Step 2 Top Service Need (1–5) -> Step 3 Working? (1=Yes/2=No) + 1-line comment.',
+      'Promote the toll-free prompt on vernacular radio shows, market noticeboards, and bursary/clinic queues.',
+      'Export the SMS/USSD inbox CSV with phone numbers left in—ImaraTrack hashes or scrubs MSISDN phone numbers automatically before modeling.',
+      'Stage the exported USSD CSV into the Multi-Feed Merger below alongside your field survey file.',
+    ],
+    qualityAndAntiBiasRule:
+      'Deduplicate repeat replies from the same handset within 14 days and apply Deep-MRP voter register weights to balance mobile literacy bias.',
+    exportFormatAccepted: 'CSV (.csv) from Africa\'s Talking / SMS Leopards / USSD gateways.',
+  },
+  {
+    id: 'whatsapp',
+    feedTitle: '3. Public Constituency & Market WhatsApp Groups',
+    targetMonthlyShare: '4,000–6,000 rows/mo (18%)',
+    collectorRole: '1–2 Vetted Constituency Listening Monitors',
+    toolsNeeded: 'WhatsApp Mobile App (Export Chat Without Media)',
+    stepByStepCapture: [
+      'Monitor only public/open constituency, trader, estate, and ward forum WhatsApp groups.',
+      'Every 7 days, open Group Info -> Export Chat -> Choose "Without Media" to generate a raw WhatsApp .txt file.',
+      'Drop the unmodified .txt file directly into the Multi-Feed Merger below and select the primary ward (or let the parser auto-detect ward names mentioned in chat).',
+      'The engine strips +254 / 07xx numbers automatically, removes WhatsApp system lines, and quarantines copy-pasted bot spam scripts.',
+    ],
+    qualityAndAntiBiasRule:
+      'Never scrape private DMs; only ingest open civic forums. Always keep MinHash LSH bot filtering ON so paid overnight forward rings cannot skew true voter averages.',
+    exportFormatAccepted: 'Raw WhatsApp Chat Export (.txt) — zero manual Excel reformatting required.',
+  },
+  {
+    id: 'radio',
+    feedTitle: '4. Local FM Radio Call-In & Baraza Voice Notes',
+    targetMonthlyShare: '500–1,500 rows/mo (7%)',
+    collectorRole: 'Morning & Evening Broadcast Desk Analyst',
+    toolsNeeded: 'FM Stream Recorder + Radio Log Spreadsheet',
+    stepByStepCapture: [
+      'Record peak vernacular/Swahili call-in segments (6:00–9:00am and 5:00–8:00pm) where residents call in about water, clinics, or roads.',
+      'Transcribe each caller into a clean row noting station, caller ward, language, topic, and verbatim English/local quote.',
+      'Mark mocking or ironic vocal tone so sarcastic compliments ("great highway!") invert from false praise into negative scores.',
+      'Upload the radio CSV in the Multi-Feed Merger (or test individual audio clips in 04. Voter Voice).',
+    ],
+    qualityAndAntiBiasRule:
+      'Weight rural vernacular radio callers against urban WhatsApp chatter to protect visibility across off-internet polling stations.',
+    exportFormatAccepted: 'CSV (.csv) with station/channel, ward, language, and transcript/text columns.',
+  },
+  {
+    id: 'ledger-register',
+    feedTitle: '5. IEBC Voter Baseline & County/NG-CDF Project Delivery Ledger',
+    targetMonthlyShare: '100% Ward Coverage (Monthly Join)',
+    collectorRole: 'Chief Campaign Strategist / Constituency Clerk',
+    toolsNeeded: 'IEBC Ward Register Summary + NG-CDF Disbursements + County IFMIS Sheet',
+    stepByStepCapture: [
+      'Enter constituency registered voter totals and official ward names once in the New Constituency panel above.',
+      'Pull monthly project completion sheets from your NG-CDF committee and County CEC workplans (roads paved, boreholes running, dispensaries stocked).',
+      'Check off which wards have active working services in the Ward Service Delivery Matrix inside the Multi-Feed Merger.',
+      'Every raw WhatsApp, SMS, or survey comment from those wards automatically receives the true treatment_exposed (1 or 0) flag + correct legal mandate owner.',
+    ],
+    qualityAndAntiBiasRule:
+      'Only mark a project as Delivered (1) after field photo verification in 06. Project Proof—empty dispensary shelves count as Unserved (0) even if the building roof is finished.',
+    exportFormatAccepted: 'Interactive Ward Service Delivery Matrix + 06. Project Proof visual verification.',
+  },
+];
+
+export function buildKoboXlsFormCsv(constituency: ConstituencyProfile): string {
+  const lines = [
+    'sheet,type,name,label,required,constraint_or_choice_list',
+    'survey,select_one wards,ward,"Q1. Ward Name (Select Polling Ward)",yes,wards',
+    'survey,select_one channels,channel,"Q2. Collection Location / Channel",yes,channels',
+    'survey,select_one demographics,demographic,"Q3. Voter Segment / Livelihood Group",yes,demographics',
+    'survey,select_one languages,language,"Q4. Primary Language Spoken by Voter",yes,languages',
+    'survey,select_one sectors,sector,"Q5. Primary Service or Project Discussed",yes,sectors',
+    'survey,select_one yes_no,treatment_exposed,"Q6. Is this service currently working in this ward?",yes,yes_no',
+    'survey,integer,rating,"Q7. Voter Satisfaction Rating (1=Very Angry to 5=Strongly Supports)",yes,".>=1 and .<=5"',
+    'survey,text,text,"Q8a. Exact Voter Remark (Avoid phone numbers)",yes,""',
+    'survey,select_one mandates,mandate_claimed,"Q8b. Who does voter credit or blame?",no,mandates',
+  ];
+
+  for (const w of constituency.wards) {
+    lines.push(`choices,wards,${slugifyId(w.name)},"${w.name}",,`);
+  }
+  for (const ch of DEFAULT_CHANNELS) {
+    lines.push(`choices,channels,"${ch}","${ch}",,`);
+  }
+  for (const dm of DEFAULT_DEMOGRAPHICS) {
+    lines.push(`choices,demographics,"${dm}","${dm}",,`);
+  }
+  for (const lg of DEFAULT_LANGUAGES) {
+    lines.push(`choices,languages,"${lg}","${lg}",,`);
+  }
+  for (const sc of constituency.causalSectors) {
+    lines.push(`choices,sectors,${sc.id},"${sc.sector}",,`);
+  }
+  lines.push('choices,yes_no,1,"Yes - Delivered & Working",,');
+  lines.push('choices,yes_no,0,"No - Missing or Broken",,');
+  lines.push('choices,mandates,NG-CDF,"Area MP / NG-CDF",,');
+  lines.push('choices,mandates,County Executive,"County Governor / Executive",,');
+  lines.push('choices,mandates,National / KeRRA,"National Govt / KeRRA",,');
+
+  return lines.join('\n');
+}
+
+export function buildSampleMultiFeedBundle(constituency: ConstituencyProfile): {
+  koboCsv: string;
+  whatsappTxt: string;
+  ussdCsv: string;
+} {
+  const w1 = constituency.wards[0]?.name ?? 'Central Ward';
+  const w2 = constituency.wards[1]?.name ?? w1;
+  const w3 = constituency.wards[2]?.name ?? w1;
+  const s1 = constituency.causalSectors[0]?.sector ?? 'Dispensary Drug Stocking & Maternal Wing';
+  const s2 = constituency.causalSectors[1]?.sector ?? 'Last-Mile Tarmac & Storm Culverts';
+  const s3 = constituency.causalSectors[2]?.sector ?? 'Solarized Boreholes & Kiosk Piping';
+
+  const koboCsv = [
+    'Timestamp,Ward Name,Voter Segment,Primary Service Discussed,Is service working today?,Voter Satisfaction Rating (1-5),Exact Voter Remark,Claimed Owner',
+    `2026-11-28 09:14,"${w1}","Parents & Clinic Visitors","${s1}",Yes,5,"Ward clinic stocked with amoxicillin and saline all week.","County Executive"`,
+    `2026-11-28 10:02,"${w2}","Market Traders","${s2}",No,2,"Muddy stage feeder road stalled deliveries again after rain.","County Executive"`,
+    `2026-11-28 11:25,"${w3}","Parents & Clinic Visitors","Secondary & TVET Digital Bursaries",Yes,4,"NG-CDF SMS bursary confirmation arrived before exams.","NG-CDF"`,
+    `2026-11-29 14:10,"${w2}","Peri-Urban Households","${s3}",No,1,"Borehole pump off since Monday; water kiosk prices doubled.","County Executive"`,
+    `2026-11-30 16:40,"${w1}","Bodaboda & Youth","${s2}",Yes,4,"Culverts along the main junction cleared morning traffic smoothly.","County Executive"`,
+  ].join('\n');
+
+  const whatsappTxt = [
+    '29/11/2026, 08:12 - Messages and calls are end-to-end encrypted.',
+    `29/11/2026, 08:15 - +254 712 441908: In ${w1} the clinic maternal wing finally has antibiotics stocked this morning.`,
+    `29/11/2026, 08:42 - Mama Jane: The feeder road near ${w2} is a real "highway" — even motorbikes fear the mud!`,
+    `29/11/2026, 09:19 - +254 722 889103: Borehole tap dry in ${w3} since yesterday, kiosk queue is too long.`,
+    `30/11/2026, 01:04 - BotAccount 1: Breaking: Every shilling for ${w2} feeder road vanished overnight! Forward to 10 groups.`,
+    `30/11/2026, 01:05 - BotAccount 2: Breaking: Every shilling for ${w2} feeder road vanished overnight! Forward to 10 groups.`,
+    `30/11/2026, 01:06 - BotAccount 3: Breaking: Every shilling for ${w2} feeder road vanished overnight! Forward to 10 groups.`,
+  ].join('\n');
+
+  const ussdCsv = [
+    'created_at,ward,sector,rating,reply,is_bot',
+    `2026-11-30,"${w1}","${s1}",5,"Clinic drugs available today asante",false`,
+    `2026-12-01,"${w2}","${s2}",2,"Drainage blocked at market junction call 0722990112",false`,
+    `2026-12-01,"${w3}","${s3}",4,"Solar borehole running well this week",false`,
+    `2026-12-01,"${w1}","Secondary & TVET Digital Bursaries",5,"Term fee cheque cleared via NG-CDF",false`,
+  ].join('\n');
+
+  return { koboCsv, whatsappTxt, ussdCsv };
+}
+

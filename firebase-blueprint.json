@@ -1,0 +1,331 @@
+{
+  "entities": {
+    "ConstituencyWorkspace": {
+      "title": "ConstituencyWorkspace",
+      "description": "Saved constituency configuration including ward names, priority sectors, and ward service delivery ledger.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "constituencyId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "county": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "registeredVoters": {
+          "type": "number"
+        },
+        "discretionaryBudgetM": {
+          "type": "number"
+        },
+        "wardNames": {
+          "type": "array"
+        },
+        "sectorNames": {
+          "type": "array"
+        },
+        "deliveryKeys": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerUid",
+        "constituencyId",
+        "name",
+        "county",
+        "registeredVoters",
+        "discretionaryBudgetM",
+        "wardNames",
+        "sectorNames",
+        "deliveryKeys",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LiveCivicRecord": {
+      "title": "LiveCivicRecord",
+      "description": "PII-scrubbed live or daily voter observation persisted from field forms, USSD/SMS, WhatsApp, or radio logs.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "constituencyId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "wardName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "sector": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "channel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "language": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "demographic": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "mandateClaimed": {
+          "type": "string",
+          "enum": ["NG-CDF", "County Executive", "National / KeRRA"]
+        },
+        "trueMandate": {
+          "type": "string",
+          "enum": ["NG-CDF", "County Executive", "National / KeRRA"]
+        },
+        "rawPolarity": {
+          "type": "number"
+        },
+        "sarcasmProbability": {
+          "type": "number"
+        },
+        "correctedPolarity": {
+          "type": "number"
+        },
+        "treatmentExposed": {
+          "type": "boolean"
+        },
+        "isBotCluster": {
+          "type": "boolean"
+        },
+        "hasPiiLeak": {
+          "type": "boolean"
+        },
+        "excerpt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "recordedDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "dayOffset": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "verified", "quarantined"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerUid",
+        "constituencyId",
+        "wardName",
+        "sector",
+        "channel",
+        "language",
+        "demographic",
+        "mandateClaimed",
+        "trueMandate",
+        "rawPolarity",
+        "sarcasmProbability",
+        "correctedPolarity",
+        "treatmentExposed",
+        "isBotCluster",
+        "hasPiiLeak",
+        "excerpt",
+        "recordedDate",
+        "dayOffset",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DailyTrackingSnapshot": {
+      "title": "DailyTrackingSnapshot",
+      "description": "Daily constituency pulse checkpoint storing LightGBM-adjusted approval, 90-day forecast, and bot count.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "constituencyId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "constituencyName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "dateKey": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "totalRecords": {
+          "type": "number"
+        },
+        "organicRecords": {
+          "type": "number"
+        },
+        "quarantinedBotRecords": {
+          "type": "number"
+        },
+        "rawApprovalPct": {
+          "type": "number"
+        },
+        "trollAdjustedPct": {
+          "type": "number"
+        },
+        "forecast90dPct": {
+          "type": "number"
+        },
+        "topPrioritySector": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerUid",
+        "constituencyId",
+        "constituencyName",
+        "dateKey",
+        "totalRecords",
+        "organicRecords",
+        "quarantinedBotRecords",
+        "rawApprovalPct",
+        "trollAdjustedPct",
+        "forecast90dPct",
+        "topPrioritySector",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TacticalBriefingLog": {
+      "title": "TacticalBriefingLog",
+      "description": "Saved executive campaign briefing archived for longitudinal daily audit.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "constituencyId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "engineUsed": {
+          "type": "string",
+          "enum": ["local", "cloud"]
+        },
+        "headline": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "executiveSummary": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 1500
+        },
+        "watchFlags": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerUid",
+        "constituencyId",
+        "engineUsed",
+        "headline",
+        "executiveSummary",
+        "watchFlags",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/constituencies/{constituencyDocId}": {
+      "schema": {
+        "$ref": "#/entities/ConstituencyWorkspace"
+      },
+      "description": "Stores saved constituency definitions, ward lists, sectors, and ward service delivery ledger entries scoped to ownerUid."
+    },
+    "/live_records/{recordId}": {
+      "schema": {
+        "$ref": "#/entities/LiveCivicRecord"
+      },
+      "description": "Stores real-time and daily PII-scrubbed citizen feedback records used by the live analytical dashboard and LightGBM pipeline."
+    },
+    "/daily_snapshots/{snapshotId}": {
+      "schema": {
+        "$ref": "#/entities/DailyTrackingSnapshot"
+      },
+      "description": "Stores daily LightGBM approval, forecast, and bot-filter rollups per constituency."
+    },
+    "/tactical_briefings/{briefingId}": {
+      "schema": {
+        "$ref": "#/entities/TacticalBriefingLog"
+      },
+      "description": "Stores immutable executive tactical briefings generated from trained constituency telemetry."
+    }
+  }
+}

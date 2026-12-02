@@ -760,16 +760,27 @@ export function extractFeatureRow(
   outBuf: Float64Array,
   offset: number
 ): void {
+  const sectorLower = row.sector.toLowerCase();
+  const demoLower = row.demographic.toLowerCase();
+  const isHealthOrWater =
+    /(dispensar|clinic|health|maternal|hospital|drug|medicine|water|borehole|piping|standpipe|sanitation)/.test(
+      sectorLower
+    )
+      ? 1
+      : 0;
+  const isParents = /(parent|clinic|mother|family|patient|women)/.test(demoLower) ? 1 : 0;
+  const isTraders = /(trader|market|vendor|business|shop|farmer|coop)/.test(demoLower) ? 1 : 0;
+  const isYouth = /(youth|boda|student|commuter|rider|tvet)/.test(demoLower) ? 1 : 0;
+
   outBuf[offset + 0] = row.treatmentExposed;
   outBuf[offset + 1] = row.wardBaselinePct;
   outBuf[offset + 2] = row.wardElasticity;
-  outBuf[offset + 3] =
-    row.sector.includes('Dispensary') || row.sector.includes('Boreholes') ? 1 : 0;
+  outBuf[offset + 3] = isHealthOrWater;
   // Non-leaky vernacular radio/voice indicator rather than post-hoc label
   outBuf[offset + 4] = row.channelTrust < 0.85 ? 1 : 0;
-  outBuf[offset + 5] = row.demographic === 'Parents & Clinic Visitors' ? 1 : 0;
-  outBuf[offset + 6] = row.demographic === 'Market Traders' ? 1 : 0;
-  outBuf[offset + 7] = row.demographic === 'Bodaboda & Youth' ? 1 : 0;
+  outBuf[offset + 5] = isParents;
+  outBuf[offset + 6] = isTraders;
+  outBuf[offset + 7] = isYouth;
   outBuf[offset + 8] = row.dayOffset;
   outBuf[offset + 9] = row.channelTrust;
   outBuf[offset + 10] = row.sampleWeight;
@@ -970,7 +981,7 @@ export function trainLightGBMAndTextSuite(
   }
   const tsRows = Array.from(tsMap.values());
   const tsCols = 4; // [day, wardBase, treatRate, sarcRate]
-  const tsTrainCount = Math.max(4, Math.floor(tsRows.length * 0.8));
+  const tsTrainCount = tsRows.length === 0 ? 0 : Math.min(tsRows.length, Math.max(1, Math.floor(tsRows.length * 0.8)));
   const XTs = new Float64Array(tsRows.length * tsCols);
   const yTs = new Float64Array(tsRows.length);
   for (let i = 0; i < tsRows.length; i++) {
@@ -987,8 +998,10 @@ export function trainLightGBMAndTextSuite(
     maxLeaves: 6,
     learningRate: 0.15,
   });
-  tsGbm.fit(XTs.subarray(0, tsTrainCount * tsCols), yTs.subarray(0, tsTrainCount), tsTrainCount, tsCols);
-  const tsPredAll = tsGbm.predictBatch(XTs, tsRows.length, tsCols);
+  if (tsTrainCount > 0) {
+    tsGbm.fit(XTs.subarray(0, tsTrainCount * tsCols), yTs.subarray(0, tsTrainCount), tsTrainCount, tsCols);
+  }
+  const tsPredAll = tsRows.length > 0 ? tsGbm.predictBatch(XTs, tsRows.length, tsCols) : new Float64Array(0);
 
   const tsValStart = Math.min(tsTrainCount, tsRows.length - 1);
   let ssRes = 0;

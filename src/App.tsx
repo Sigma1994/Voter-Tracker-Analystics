@@ -1,6 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
 import {
   Activity,
+  BarChart3,
+  ClipboardList,
   Database,
   Eye,
   GitBranch,
@@ -13,13 +16,46 @@ import {
   Sun,
   X,
 } from 'lucide-react';
-import { CONSTITUENCIES } from './data/civicData';
+import { auth, googleProvider } from './firebase';
+import {
+  addLiveRecordToCloud,
+  batchUploadLiveRecordsToCloud,
+  CloudBriefingLog,
+  CloudConstituencyDoc,
+  CloudDailySnapshot,
+  CloudLiveRecord,
+  deleteCloudDocument,
+  NewLiveObservationInput,
+  saveBriefingLogToCloud,
+  saveConstituencyToCloud,
+  saveDailySnapshotToCloud,
+  subscribeBriefingLogs,
+  subscribeConstituencies,
+  subscribeDailySnapshots,
+  subscribeLiveRecords,
+  todayDateKey,
+  updateLiveRecordStatusInCloud,
+} from './services/firestoreSyncService';
+import { CONSTITUENCIES, ConstituencyProfile } from './data/civicData';
+import {
+  getKenyaConstituencyMeta,
+  getOrHydrateKenyaConstituency,
+  KENYA_CONSTITUENCY_INDEX,
+  KENYA_COUNTIES,
+  TOTAL_CONSTITUENCIES,
+  TOTAL_COUNTIES,
+  TOTAL_WARDS,
+} from './data/kenyaAdminDirectory';
 import {
   CivicRecord,
   CleaningConfig,
+  createCustomConstituencyProfile,
+  CustomConstituencyConfig,
   DEFAULT_CLEANING_CONFIG,
   generateCivicDataset,
-  parseCsvToCivicRecords,
+  mergeMultiFeedSources,
+  parseAndOnboardCsv,
+  StagedFeedInput,
   trainStatisticalPipeline,
 } from './engine/civicAnalyticsEngine';
 import {
@@ -38,8 +74,13 @@ import { MandateGraphModule } from './components/MandateGraphModule';
 import { SpeechNlpModule } from './components/SpeechNlpModule';
 import { IntegrityModule } from './components/IntegrityModule';
 import { VisionAuditModule } from './components/VisionAuditModule';
+import { LiveDashboardModule } from './components/LiveDashboardModule';
+import { TechCrashCourseModule } from './components/TechCrashCourseModule';
+import { DataCollectionMasterplanModule } from './components/DataCollectionMasterplanModule';
 
 type ModuleKey =
+  | 'live'
+  | 'collection'
   | 'dataset'
   | 'trajectory'
   | 'causal'
@@ -50,14 +91,16 @@ type ModuleKey =
   | 'matrix';
 
 const NAV_ITEMS: { key: ModuleKey; label: string; shortLabel: string; icon: React.ComponentType<{ className?: string }> }[] = [
-  { key: 'dataset', label: '00. Data & Cleaning', shortLabel: 'Data & Cleaning', icon: Database },
-  { key: 'trajectory', label: '01. Winning Hearts & Forecast', shortLabel: 'Hearts & Forecast', icon: Activity },
-  { key: 'causal', label: '02. Service ROI & Budget', shortLabel: 'Service ROI', icon: SlidersHorizontal },
-  { key: 'mandate', label: '03. Credit & Mandate Audit', shortLabel: 'Credit Audit', icon: GitBranch },
-  { key: 'speech', label: '04. Voter Voice & Priorities', shortLabel: 'Voter Voice', icon: Mic },
-  { key: 'integrity', label: '05. Bot & Attack Filter', shortLabel: 'Bot Filter', icon: ShieldAlert },
-  { key: 'vision', label: '06. Project Proof (Vision)', shortLabel: 'Project Proof', icon: Eye },
-  { key: 'matrix', label: '07. Tech Guide (Step-by-Step)', shortLabel: 'Tech Guide', icon: Layers },
+  { key: 'live', label: '00. Live Analytics & DB', shortLabel: 'Live Analytics', icon: BarChart3 },
+  { key: 'collection', label: '01. Data Collection Plan', shortLabel: 'Collection Plan', icon: ClipboardList },
+  { key: 'dataset', label: '02. Data Upload & Cleaning', shortLabel: 'Upload & Clean', icon: Database },
+  { key: 'trajectory', label: '03. Winning Hearts & Forecast', shortLabel: 'Hearts & Forecast', icon: Activity },
+  { key: 'causal', label: '04. Service ROI & Budget', shortLabel: 'Service ROI', icon: SlidersHorizontal },
+  { key: 'mandate', label: '05. Credit & Mandate Audit', shortLabel: 'Credit Audit', icon: GitBranch },
+  { key: 'speech', label: '06. Voter Voice & Priorities', shortLabel: 'Voter Voice', icon: Mic },
+  { key: 'integrity', label: '07. Bot & Attack Filter', shortLabel: 'Bot Filter', icon: ShieldAlert },
+  { key: 'vision', label: '08. Project Proof (Vision)', shortLabel: 'Project Proof', icon: Eye },
+  { key: 'matrix', label: '09. Tech Crash Course', shortLabel: 'Crash Course', icon: Layers },
 ];
 
 const TECH_STEP_GUIDE: {
@@ -167,12 +210,27 @@ const TECH_STEP_GUIDE: {
 ];
 
 export default function App() {
-  const [activeModule, setActiveModule] = useState<ModuleKey>('trajectory');
+  const [activeModule, setActiveModule] = useState<ModuleKey>('live');
+  const [customConstituencies, setCustomConstituencies] = useState<ConstituencyProfile[]>([]);
+  const [countyFilter, setCountyFilter] = useState<string>('all');
   const [constituencyId, setConstituencyId] = useState<string>(CONSTITUENCIES[0].id);
   const [datasetCount, setDatasetCount] = useState<number>(24000);
   const [seedOffset, setSeedOffset] = useState<number>(1);
   const [customRecords, setCustomRecords] = useState<CivicRecord[] | null>(null);
   const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
+  const [onboardingNotice, setOnboardingNotice] = useState<string | null>(null);
+
+  // Firebase Auth & Firestore Real-Time State
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState<boolean>(false);
+  const [authLoading, setAuthLoading] = useState<boolean>(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [cloudBusy, setCloudBusy] = useState<boolean>(false);
+  const [cloudNotice, setCloudNotice] = useState<string | null>(null);
+  const [cloudConstituencies, setCloudConstituencies] = useState<CloudConstituencyDoc[]>([]);
+  const [cloudLiveRecords, setCloudLiveRecords] = useState<CloudLiveRecord[]>([]);
+  const [cloudSnapshots, setCloudSnapshots] = useState<CloudDailySnapshot[]>([]);
+  const [cloudBriefings, setCloudBriefings] = useState<CloudBriefingLog[]>([]);
 
   const [epsilonLdp, setEpsilonLdp] = useState<number>(1.2);
   const [trollNeutralized, setTrollNeutralized] = useState<boolean>(true);
@@ -187,13 +245,125 @@ export default function App() {
   const [briefingLoading, setBriefingLoading] = useState<boolean>(false);
   const [briefingError, setBriefingError] = useState<string | null>(null);
 
-  const constituency = CONSTITUENCIES.find((c) => c.id === constituencyId) ?? CONSTITUENCIES[0];
+  // Subscribe to Firebase Auth state
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (u) => {
+      setAuthUser(u);
+      setAuthReady(true);
+      if (!u) {
+        setCloudConstituencies([]);
+        setCloudLiveRecords([]);
+        setCloudSnapshots([]);
+        setCloudBriefings([]);
+      }
+    });
+    return () => unsub();
+  }, []);
 
-  // Live 24,000+ record ingestion & LightGBM/DML ML training pipeline
-  const records = useMemo(() => {
+  const cloudSyncReady = Boolean(authReady && authUser && authUser.emailVerified);
+
+  // Attach Firestore onSnapshot real-time listeners only when authenticated & verified
+  useEffect(() => {
+    if (!cloudSyncReady || !authUser) return;
+    const uid = authUser.uid;
+
+    const unsubConst = subscribeConstituencies(
+      uid,
+      (items) => setCloudConstituencies(items),
+      (err) => setCloudNotice(err.message)
+    );
+    const unsubLive = subscribeLiveRecords(
+      uid,
+      (items) => setCloudLiveRecords(items),
+      (err) => setCloudNotice(err.message)
+    );
+    const unsubSnaps = subscribeDailySnapshots(
+      uid,
+      (items) => setCloudSnapshots(items),
+      (err) => setCloudNotice(err.message)
+    );
+    const unsubBriefs = subscribeBriefingLogs(
+      uid,
+      (items) => setCloudBriefings(items),
+      (err) => setCloudNotice(err.message)
+    );
+
+    return () => {
+      unsubConst();
+      unsubLive();
+      unsubSnaps();
+      unsubBriefs();
+    };
+  }, [cloudSyncReady, authUser]);
+
+  const customAndCloudProfiles = useMemo(() => {
+    const byId = new Map<string, ConstituencyProfile>();
+    for (const cc of cloudConstituencies) byId.set(cc.profile.id, cc.profile);
+    for (const c of customConstituencies) byId.set(c.id, c);
+    return Array.from(byId.values());
+  }, [cloudConstituencies, customConstituencies]);
+
+  const constituency = useMemo(() => {
+    const customMatch = customConstituencies.find((c) => c.id === constituencyId);
+    if (customMatch) return customMatch;
+    const cloudMatch = cloudConstituencies.find((c) => c.profile.id === constituencyId);
+    if (cloudMatch) return cloudMatch.profile;
+    return (
+      getOrHydrateKenyaConstituency(constituencyId) ??
+      getOrHydrateKenyaConstituency(CONSTITUENCIES[0].id) ??
+      CONSTITUENCIES[0]
+    );
+  }, [constituencyId, customConstituencies, cloudConstituencies]);
+
+  const knownConstituencyIds = useMemo(() => {
+    const set = new Set<string>(KENYA_CONSTITUENCY_INDEX.map((c) => c.id));
+    for (const c of customAndCloudProfiles) set.add(c.id);
+    return set;
+  }, [customAndCloudProfiles]);
+
+  // Live 24,000+ record ingestion merged with persisted real-time Firestore records
+  const baseRecords = useMemo(() => {
     if (customRecords) return customRecords;
     return generateCivicDataset(constituency, datasetCount, seedOffset);
   }, [constituency, datasetCount, seedOffset, customRecords]);
+
+  const records = useMemo(() => {
+    const cloudForActive = cloudLiveRecords.filter((lr) => lr.constituencyId === constituency.id);
+    if (cloudForActive.length === 0) return baseRecords;
+
+    const wardLookup = new Map(constituency.wards.map((w) => [w.name.toLowerCase(), w.id]));
+    const fallbackWardId = constituency.wards[0]?.id ?? 'ward-1';
+
+    const mappedCloud: CivicRecord[] = cloudForActive.map((lr, idx) => ({
+      id: 900_000 + idx,
+      constituencyId: lr.constituencyId,
+      wardId: wardLookup.get(lr.wardName.toLowerCase()) ?? fallbackWardId,
+      rawWardTag: lr.wardName,
+      wardName: lr.wardName,
+      dayOffset: lr.dayOffset,
+      channel: lr.channel,
+      language: lr.language,
+      demographic: lr.demographic,
+      sector: lr.sector,
+      mandateClaimed: lr.mandateClaimed,
+      trueMandate: lr.trueMandate,
+      rawPolarity: lr.rawPolarity,
+      sarcasmProbability: lr.sarcasmProbability,
+      correctedPolarity: lr.correctedPolarity,
+      hasPiiLeak: lr.hasPiiLeak,
+      hasMissingWard: false,
+      isBotCluster: lr.isBotCluster || lr.status === 'quarantined',
+      botClusterId: lr.isBotCluster || lr.status === 'quarantined' ? 'Live Quarantined' : null,
+      lshBucket: `CLOUD-${idx % 20}`,
+      treatmentExposed: lr.treatmentExposed,
+      sampleWeight: 1.05,
+      ldpPerturbedVote: lr.correctedPolarity > 0 ? 1 : 0,
+      rawExcerpt: lr.excerpt,
+      excerpt: lr.excerpt,
+    }));
+
+    return [...mappedCloud, ...baseRecords];
+  }, [cloudLiveRecords, constituency, baseRecords]);
 
   const trainedSummary = useMemo(
     () =>
@@ -225,26 +395,246 @@ export default function App() {
     }
   }, [darkMode]);
 
-  useEffect(() => {
+  const handleSelectConstituency = (nextId: string) => {
+    setConstituencyId(nextId);
+    const meta = getKenyaConstituencyMeta(nextId);
+    if (meta && countyFilter !== 'all' && countyFilter !== meta.countySlug) {
+      setCountyFilter(meta.countySlug);
+    }
     setCloudBriefing(null);
     setBriefingError(null);
     setCustomRecords(null);
     setUploadedFileName(null);
-  }, [constituencyId]);
+    setOnboardingNotice(null);
+  };
+
+  const handleSelectCountyFilter = (nextCountySlug: string) => {
+    setCountyFilter(nextCountySlug);
+    if (nextCountySlug === 'all') return;
+    if (nextCountySlug === '__custom__') {
+      if (customAndCloudProfiles.length > 0) {
+        handleSelectConstituency(customAndCloudProfiles[0].id);
+      }
+      return;
+    }
+    const countyObj = KENYA_COUNTIES.find((c) => c.slug === nextCountySlug);
+    if (countyObj && !countyObj.constituencies.some((c) => c.id === constituencyId)) {
+      if (countyObj.constituencies[0]) {
+        setConstituencyId(countyObj.constituencies[0].id);
+        setCloudBriefing(null);
+        setBriefingError(null);
+        setCustomRecords(null);
+        setUploadedFileName(null);
+        setOnboardingNotice(null);
+      }
+    }
+  };
 
   const handleGenerateRecords = (count: number) => {
     setCustomRecords(null);
     setUploadedFileName(null);
+    setOnboardingNotice(null);
     setDatasetCount(count);
     setSeedOffset((s) => s + 1);
   };
 
-  const handleUploadCsv = (csvText: string, fileName: string) => {
-    const parsed = parseCsvToCivicRecords(csvText, constituency);
-    if (parsed.length > 0) {
-      setCustomRecords(parsed);
-      setUploadedFileName(fileName);
+  const handleSignIn = async () => {
+    setAuthLoading(true);
+    setAuthError(null);
+    try {
+      const cred = await signInWithPopup(auth, googleProvider);
+      if (!cred.user.emailVerified) {
+        setAuthError('Please use a Google account with a verified email address to sync Firestore.');
+      } else {
+        setCloudNotice(`Connected to Firestore Live DB as ${cred.user.email}.`);
+      }
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Google sign-in failed.');
+    } finally {
+      setAuthLoading(false);
     }
+  };
+
+  const handleSignOut = async () => {
+    await signOut(auth);
+    setCloudNotice('Signed out. Local analysis remains available offline.');
+  };
+
+  const handleAddLiveRecord = async (input: NewLiveObservationInput) => {
+    if (!authUser || !authUser.emailVerified) return;
+    setCloudBusy(true);
+    try {
+      await addLiveRecordToCloud(authUser.uid, input);
+      setCloudNotice(`Saved live observation in ${input.wardName} to Firestore.`);
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const handleBatchPushRecords = async () => {
+    if (!authUser || !authUser.emailVerified) return;
+    setCloudBusy(true);
+    try {
+      const existsInCloud = cloudConstituencies.some((c) => c.profile.id === constituency.id);
+      await saveConstituencyToCloud(authUser.uid, constituency, undefined, existsInCloud);
+      const count = await batchUploadLiveRecordsToCloud(authUser.uid, baseRecords, 350);
+      setCloudNotice(
+        `Synced ${count} cleaned observations + "${constituency.name}" workspace to Firestore Live DB.`
+      );
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const handleSaveDailySnapshot = async () => {
+    if (!authUser || !authUser.emailVerified) return;
+    setCloudBusy(true);
+    try {
+      const dateKey = todayDateKey();
+      const exists = cloudSnapshots.some(
+        (s) => s.constituencyId === constituency.id && s.dateKey === dateKey
+      );
+      await saveDailySnapshotToCloud(authUser.uid, constituency, trainedSummary, dateKey, exists);
+      setCloudNotice(
+        `Saved ${dateKey} daily checkpoint (${trainedSummary.overallTrollAdjustedPct}% approval → ${trainedSummary.forecast90dPct}% 90d forecast) to Firestore.`
+      );
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const handleVerifyOrQuarantineLiveRecord = async (
+    docId: string,
+    nextStatus: 'verified' | 'quarantined',
+    isBotCluster: boolean,
+    treatmentExposed: boolean
+  ) => {
+    setCloudBusy(true);
+    try {
+      await updateLiveRecordStatusInCloud(docId, nextStatus, isBotCluster, treatmentExposed);
+      setCloudNotice(`Updated live observation status to "${nextStatus}".`);
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const handleDeleteLiveRecord = async (docId: string) => {
+    setCloudBusy(true);
+    try {
+      await deleteCloudDocument('live_records', docId);
+      setCloudNotice('Removed live observation from Firestore.');
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const handleCreateCustomConstituency = (
+    config: CustomConstituencyConfig,
+    starterRows: number = 24000
+  ) => {
+    const uniqueId = knownConstituencyIds.has(config.id || '')
+      ? `${config.id}-${Date.now().toString().slice(-4)}`
+      : undefined;
+    const profile = createCustomConstituencyProfile({
+      ...config,
+      id: uniqueId ?? config.id,
+    });
+    setCustomConstituencies((prev) => {
+      const filtered = prev.filter((p) => p.id !== profile.id);
+      return [...filtered, profile];
+    });
+    if (cloudSyncReady && authUser) {
+      void saveConstituencyToCloud(authUser.uid, profile, undefined, false);
+    }
+    setConstituencyId(profile.id);
+    setCustomRecords(null);
+    setUploadedFileName(null);
+    setCloudBriefing(null);
+    setBriefingError(null);
+    setDatasetCount(starterRows);
+    setSeedOffset((s) => s + 1);
+    setOnboardingNotice(
+      `Created "${profile.name}" (${profile.wards.length} wards, ${profile.causalSectors.length} sectors) and trained LightGBM on ${starterRows.toLocaleString()} starter rows.`
+    );
+  };
+
+  const handleUploadCsv = (
+    csvText: string,
+    fileName: string,
+    newMeta?: { name?: string; county?: string; registeredVoters?: number; discretionaryBudgetM?: number }
+  ) => {
+    const result = parseAndOnboardCsv(
+      csvText,
+      newMeta?.name ? null : constituency,
+      newMeta
+    );
+    if (!result) {
+      setOnboardingNotice(`Could not parse rows from "${fileName}". Check that it has a header row and at least 1 data row.`);
+      return;
+    }
+
+    if (result.createdNewConstituency) {
+      setCustomConstituencies((prev) => {
+        const filtered = prev.filter((p) => p.id !== result.constituency.id);
+        return [...filtered, result.constituency];
+      });
+      setConstituencyId(result.constituency.id);
+      if (cloudSyncReady && authUser) {
+        void saveConstituencyToCloud(authUser.uid, result.constituency, undefined, false);
+      }
+      setOnboardingNotice(
+        `Onboarded "${result.constituency.name}" from CSV (${result.records.length.toLocaleString()} rows, ${result.discoveredWards.length} wards, ${result.discoveredSectors.length} sectors).`
+      );
+    } else {
+      setOnboardingNotice(
+        `Loaded "${fileName}" (${result.records.length.toLocaleString()} rows across ${result.discoveredSectors.length} sectors) into ${result.constituency.name}.`
+      );
+    }
+    setCloudBriefing(null);
+    setBriefingError(null);
+    setCustomRecords(result.records);
+    setUploadedFileName(fileName);
+  };
+
+  const handleMergeMultiFeeds = (
+    feeds: StagedFeedInput[],
+    deliveryLookup?: Record<string, string[]>,
+    newMeta?: { name?: string; county?: string; registeredVoters?: number; discretionaryBudgetM?: number }
+  ) => {
+    const merged = mergeMultiFeedSources(
+      feeds,
+      newMeta?.name ? null : constituency,
+      deliveryLookup,
+      newMeta
+    );
+    if (!merged) {
+      setOnboardingNotice('No valid rows found across the staged files. Check file formatting and try again.');
+      return;
+    }
+
+    if (merged.createdNewConstituency) {
+      setCustomConstituencies((prev) => {
+        const filtered = prev.filter((p) => p.id !== merged.constituency.id);
+        return [...filtered, merged.constituency];
+      });
+      setConstituencyId(merged.constituency.id);
+    }
+
+    if (cloudSyncReady && authUser) {
+      const existsInCloud = cloudConstituencies.some((c) => c.profile.id === merged.constituency.id);
+      void saveConstituencyToCloud(authUser.uid, merged.constituency, deliveryLookup, existsInCloud);
+      void batchUploadLiveRecordsToCloud(authUser.uid, merged.records, 350);
+    }
+
+    const totalBot = merged.records.filter((r) => r.isBotCluster).length;
+    const totalPii = merged.records.filter((r) => r.hasPiiLeak).length;
+    setOnboardingNotice(
+      `Merged ${merged.perFeedSummaries.length} feeds (${merged.records.length.toLocaleString()} total rows across ${merged.discoveredWards.length} wards & ${merged.discoveredSectors.length} sectors; scrubbed ${totalPii} phone leaks, flagged ${totalBot} bot/duplicate scripts) into "${merged.constituency.name}".`
+    );
+    setCloudBriefing(null);
+    setBriefingError(null);
+    setCustomRecords(merged.records);
+    setUploadedFileName(`Merged (${merged.perFeedSummaries.length} feeds)`);
   };
 
   const handleGenerateBriefing = async (overrideMode?: EngineMode) => {
@@ -304,11 +694,15 @@ export default function App() {
       if (!res.ok) {
         throw new Error(data.error || 'Failed to generate tactical briefing.');
       }
-      setCloudBriefing({
+      const enriched = {
         ...data,
-        engineUsed: 'cloud',
+        engineUsed: 'cloud' as const,
         latencyMs: Math.round(performance.now() - t0),
-      });
+      };
+      setCloudBriefing(enriched);
+      if (cloudSyncReady && authUser) {
+        void saveBriefingLogToCloud(authUser.uid, constituency.id, enriched);
+      }
     } catch (err) {
       setBriefingError(err instanceof Error ? err.message : 'Unable to reach Gemini briefing service.');
     } finally {
@@ -316,7 +710,7 @@ export default function App() {
     }
   };
 
-  const activeNav = NAV_ITEMS.find((n) => n.key === activeModule) ?? NAV_ITEMS[1];
+  const activeNav = NAV_ITEMS.find((n) => n.key === activeModule) ?? NAV_ITEMS[0];
 
   return (
     <div className="min-h-screen bg-slate-100 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex">
@@ -338,6 +732,9 @@ export default function App() {
           </p>
           <p className="mt-0.5 text-xs font-mono tabular-nums font-semibold text-blue-700 dark:text-blue-400">
             {trainedSummary.totalRecords.toLocaleString()} rows · {trainedSummary.processingTimeMs} ms
+          </p>
+          <p className="mt-0.5 text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+            {TOTAL_COUNTIES} Counties · {TOTAL_CONSTITUENCIES} Const · {TOTAL_WARDS.toLocaleString()} Wards
           </p>
         </button>
 
@@ -492,17 +889,57 @@ export default function App() {
             </nav>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+            <select
+              aria-label="Filter by County"
+              value={countyFilter}
+              onChange={(e) => handleSelectCountyFilter(e.target.value)}
+              className="hidden md:block max-w-[175px] px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+            >
+              <option value="all">All {TOTAL_COUNTIES} Counties ({TOTAL_CONSTITUENCIES})</option>
+              {customAndCloudProfiles.length > 0 && (
+                <option value="__custom__">
+                  Custom / Cloud ({customAndCloudProfiles.length})
+                </option>
+              )}
+              {KENYA_COUNTIES.map((co) => (
+                <option key={co.slug} value={co.slug}>
+                  {String(co.code).padStart(2, '0')}. {co.name} ({co.constituencies.length})
+                </option>
+              ))}
+            </select>
+
             <select
               aria-label="Select Constituency"
-              value={constituencyId}
-              onChange={(e) => setConstituencyId(e.target.value)}
-              className="px-3 py-1.5 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              value={constituency.id}
+              onChange={(e) => handleSelectConstituency(e.target.value)}
+              className="max-w-[180px] sm:max-w-[230px] px-3 py-1.5 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
             >
-              {CONSTITUENCIES.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
+              {customAndCloudProfiles.length > 0 &&
+                (countyFilter === 'all' || countyFilter === '__custom__') && (
+                  <optgroup label="Custom & Cloud Workspaces">
+                    {customAndCloudProfiles.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} ({c.wards.length}w)
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+
+              {(countyFilter === 'all'
+                ? KENYA_COUNTIES
+                : KENYA_COUNTIES.filter((co) => co.slug === countyFilter)
+              ).map((co) => (
+                <optgroup
+                  key={co.slug}
+                  label={`${String(co.code).padStart(2, '0')}. ${co.displayName} (${co.constituencies.length})`}
+                >
+                  {co.constituencies.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} ({c.wards.length} wards)
+                    </option>
+                  ))}
+                </optgroup>
               ))}
             </select>
 
@@ -532,6 +969,41 @@ export default function App() {
 
         {/* Active Module Viewport */}
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1380px] w-full mx-auto">
+          {activeModule === 'live' && (
+            <LiveDashboardModule
+              constituency={constituency}
+              records={baseRecords}
+              trainedSummary={trainedSummary}
+              user={authUser}
+              authLoading={authLoading}
+              authError={authError}
+              onSignIn={handleSignIn}
+              onSignOut={handleSignOut}
+              cloudSyncReady={cloudSyncReady}
+              cloudBusy={cloudBusy}
+              cloudNotice={cloudNotice}
+              cloudLiveRecords={cloudLiveRecords}
+              cloudSnapshots={cloudSnapshots}
+              cloudBriefings={cloudBriefings}
+              onAddLiveRecord={handleAddLiveRecord}
+              onBatchPushRecords={handleBatchPushRecords}
+              onSaveDailySnapshot={handleSaveDailySnapshot}
+              onVerifyOrQuarantineLiveRecord={handleVerifyOrQuarantineLiveRecord}
+              onDeleteLiveRecord={handleDeleteLiveRecord}
+            />
+          )}
+
+          {activeModule === 'collection' && (
+            <DataCollectionMasterplanModule
+              constituency={constituency}
+              onSelectConstituency={handleSelectConstituency}
+              onGoToUploadCleaning={() => {
+                setActiveModule('dataset');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+            />
+          )}
+
           {activeModule === 'dataset' && (
             <DatasetStudioModule
               constituency={constituency}
@@ -540,8 +1012,12 @@ export default function App() {
               cleaningConfig={cleaningConfig}
               onChangeCleaningConfig={setCleaningConfig}
               onGenerateRecords={handleGenerateRecords}
+              onCreateCustomConstituency={handleCreateCustomConstituency}
               onUploadCsv={handleUploadCsv}
+              onMergeMultiFeeds={handleMergeMultiFeeds}
+              onSelectConstituency={handleSelectConstituency}
               uploadedFileName={uploadedFileName}
+              onboardingNotice={onboardingNotice}
             />
           )}
 
@@ -599,79 +1075,91 @@ export default function App() {
           )}
 
           {activeModule === 'matrix' && (
-            <div className="space-y-6">
-              <div className="rounded-xl bg-slate-900 text-slate-100 border border-slate-800 p-6 sm:p-7 shadow-sm">
-                <p className="text-xs font-mono text-blue-300">
-                  07. Step-by-Step Technology & Effectiveness Guide
-                </p>
-                <h1 className="mt-1.5 text-xl sm:text-2xl font-display font-bold tracking-tight text-white">
-                  How Each Model Works Step-by-Step and How It Wins Votes
-                </h1>
-                <p className="mt-2 text-sm text-slate-300 leading-relaxed max-w-3xl">
-                  Every model in ImaraTrack CivicPulse solves one real campaign problem—from cleaning noisy 20,000+ record feeds to proving which services earn voter loyalty per shilling spent. Click any tool below to test it live.
-                </p>
-              </div>
+            <div className="space-y-10">
+              <TechCrashCourseModule
+                constituency={constituency}
+                trainedSummary={trainedSummary}
+                epsilonLdp={epsilonLdp}
+                onNavigateModule={(modKey) => {
+                  setActiveModule(modKey);
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+              />
 
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                {TECH_STEP_GUIDE.map((item) => (
-                  <div
-                    key={item.paradigm}
-                    className="border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 rounded-xl p-6 shadow-xs flex flex-col justify-between gap-4"
-                  >
-                    <div className="space-y-4">
-                      <div className="flex items-start justify-between gap-4 pb-3 border-b border-slate-200 dark:border-slate-800">
-                        <div>
-                          <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                            {item.paradigm}
-                          </h2>
-                          <p className="mt-0.5 text-xs font-mono text-blue-700 dark:text-blue-400">
-                            {item.models}
+              <section className="space-y-4">
+                <div className="border-t border-slate-200 dark:border-slate-800 pt-6">
+                  <h2 className="text-lg font-display font-bold text-slate-900 dark:text-slate-100">
+                    Quick Reference Matrix: 8 System Paradigms & Live Modules
+                  </h2>
+                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                    Rapid summary table mapping each model to its exact data requirement and operational impact.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                  {TECH_STEP_GUIDE.map((item) => (
+                    <div
+                      key={item.paradigm}
+                      className="border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 rounded-xl p-6 shadow-xs flex flex-col justify-between gap-4"
+                    >
+                      <div className="space-y-4">
+                        <div className="flex items-start justify-between gap-4 pb-3 border-b border-slate-200 dark:border-slate-800">
+                          <div>
+                            <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                              {item.paradigm}
+                            </h3>
+                            <p className="mt-0.5 text-xs font-mono text-blue-700 dark:text-blue-400">
+                              {item.models}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveModule(item.moduleKey);
+                              window.scrollTo({ top: 0, behavior: 'smooth' });
+                            }}
+                            className="px-3 py-1.5 text-xs font-medium rounded-md bg-slate-900 hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white transition-colors whitespace-nowrap shrink-0"
+                          >
+                            Open Live Tool
+                          </button>
+                        </div>
+
+                        <div className="text-xs">
+                          <p className="font-semibold text-slate-700 dark:text-slate-300">
+                            Exact Input Data Used
+                          </p>
+                          <p className="mt-0.5 text-slate-600 dark:text-slate-400">
+                            {item.dataRequired}
                           </p>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => setActiveModule(item.moduleKey)}
-                          className="px-3 py-1.5 text-xs font-medium rounded-md bg-slate-900 hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white transition-colors whitespace-nowrap shrink-0"
-                        >
-                          Open Live Tool
-                        </button>
+
+                        <div className="space-y-2 text-xs">
+                          <p className="font-semibold text-slate-700 dark:text-slate-300">
+                            How It Works Step-by-Step
+                          </p>
+                          <ol className="space-y-1.5 text-slate-600 dark:text-slate-300">
+                            {item.steps.map((stepText, idx) => (
+                              <li key={idx} className="flex items-start gap-2.5">
+                                <span className="font-mono font-semibold text-blue-700 dark:text-blue-400 shrink-0">
+                                  0{idx + 1}.
+                                </span>
+                                <span>{stepText}</span>
+                              </li>
+                            ))}
+                          </ol>
+                        </div>
                       </div>
 
-                      <div className="text-xs">
-                        <p className="font-semibold text-slate-700 dark:text-slate-300">
-                          Exact Input Data Used
-                        </p>
-                        <p className="mt-0.5 text-slate-600 dark:text-slate-400">
-                          {item.dataRequired}
-                        </p>
-                      </div>
-
-                      <div className="space-y-2 text-xs">
-                        <p className="font-semibold text-slate-700 dark:text-slate-300">
-                          How It Works Step-by-Step
-                        </p>
-                        <ol className="space-y-1.5 text-slate-600 dark:text-slate-300">
-                          {item.steps.map((stepText, idx) => (
-                            <li key={idx} className="flex items-start gap-2.5">
-                              <span className="font-mono font-semibold text-blue-700 dark:text-blue-400 shrink-0">
-                                0{idx + 1}.
-                              </span>
-                              <span>{stepText}</span>
-                            </li>
-                          ))}
-                        </ol>
+                      <div className="pt-3 border-t border-slate-200 dark:border-slate-800 text-xs">
+                        <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                          Why It Is Effective:{' '}
+                        </span>
+                        <span className="text-slate-700 dark:text-slate-300">{item.whyEffective}</span>
                       </div>
                     </div>
-
-                    <div className="pt-3 border-t border-slate-200 dark:border-slate-800 text-xs">
-                      <span className="font-semibold text-emerald-700 dark:text-emerald-400">
-                        Why It Is Effective:{' '}
-                      </span>
-                      <span className="text-slate-700 dark:text-slate-300">{item.whyEffective}</span>
-                    </div>
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              </section>
             </div>
           )}
         </main>
