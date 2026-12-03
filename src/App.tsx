@@ -306,10 +306,26 @@ export default function App() {
   const constituency = useMemo(() => {
     const customMatch = customConstituencies.find((c) => c.id === constituencyId);
     if (customMatch) return customMatch;
+
+    const baseOfficial = getOrHydrateKenyaConstituency(constituencyId);
     const cloudMatch = cloudConstituencies.find((c) => c.profile.id === constituencyId);
+
+    if (cloudMatch && baseOfficial) {
+      // Preserve curated/official speech, mandate, satellite & ward metrics while applying cloud-saved voters, budget & custom sectors
+      return {
+        ...baseOfficial,
+        registeredVoters: cloudMatch.profile.registeredVoters,
+        discretionaryBudgetM: cloudMatch.profile.discretionaryBudgetM,
+        causalSectors:
+          cloudMatch.profile.causalSectors.length > baseOfficial.causalSectors.length
+            ? cloudMatch.profile.causalSectors
+            : baseOfficial.causalSectors,
+      };
+    }
+
     if (cloudMatch) return cloudMatch.profile;
     return (
-      getOrHydrateKenyaConstituency(constituencyId) ??
+      baseOfficial ??
       getOrHydrateKenyaConstituency(CONSTITUENCIES[0].id) ??
       CONSTITUENCIES[0]
     );

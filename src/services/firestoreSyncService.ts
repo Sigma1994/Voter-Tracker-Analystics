@@ -118,7 +118,7 @@ export function subscribeConstituencies(
   onError?: (err: Error) => void
 ): Unsubscribe {
   const path = 'constituencies';
-  const q = query(collection(db, path), where('ownerUid', '==', uid), limit(50));
+  const q = query(collection(db, path), where('ownerUid', '==', uid), limit(350));
   return onSnapshot(
     q,
     (snapshot) => {
